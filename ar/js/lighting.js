@@ -11,7 +11,7 @@
 
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { reflectiveMaterials } from './characters.js';
+import { reflectiveMaterials } from './prims.js';
 
 const SRGB_TO_LIN = new Float32Array(256).map((_, i) => {
   const c = i / 255;

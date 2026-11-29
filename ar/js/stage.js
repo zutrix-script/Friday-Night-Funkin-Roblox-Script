@@ -1,7 +1,7 @@
 // Funkin' AR: the stage, DJ booth, speakers, shadows, note arrows and showcase pedestal.
 
 import * as THREE from 'three';
-import { add, grp, mat, cyl, rbox, torus, sph, reflectiveMaterials } from './characters.js';
+import { add, grp, mat, cyl, rbox, torus, sph, reflectiveMaterials } from './prims.js';
 
 export const ARROW_COLORS = { L: 0xc24b99, D: 0x00c2ff, U: 0x2fe05a, R: 0xf9393f };
 const ARROW_ROT = { L: Math.PI / 2, D: Math.PI, U: 0, R: -Math.PI / 2 };
@@ -13,8 +13,6 @@ export const SLOTS = {
   oppA: { p: [-0.72, 0.1, 0.9], ry: 0.6 },
   oppB: { p: [-1.6, 0.1, 0.05], ry: 0.5 },
   dj: { p: [0, 0.1, -1.42], ry: 0 },
-  benchL: { p: [-1.75, 1.23, -0.88], ry: 0.4, seat: true },
-  benchR: { p: [1.75, 1.23, -0.88], ry: -0.4, seat: true },
 };
 
 function radialTexture(inner = 'rgba(0,0,0,0.85)', outer = 'rgba(0,0,0,0)') {

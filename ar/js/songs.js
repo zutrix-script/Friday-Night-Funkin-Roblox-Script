@@ -117,7 +117,7 @@ export const CHARACTER_INFO = {
     name: 'Nova',
     role: 'Orbit-pop diva',
     color: '#ff3fae',
-    bio: 'Came back from a moon tour still wearing the suit. Her glass helmet reflects the room you are in.',
+    bio: 'Came back from a moon tour still wearing the suit, and never takes the helmet off on stage.',
     voice: 'Airy triangle-wave melodies',
   },
   snapz: {
@@ -131,7 +131,7 @@ export const CHARACTER_INFO = {
     name: 'Unit-7',
     role: 'Resident DJ',
     color: '#19c3c3',
-    bio: 'Retired arcade cabinet turned DJ. Its screen face reacts to every beat, and its glow lights the booth.',
+    bio: 'Retired arcade cabinet turned DJ. Its screen face reacts to every beat, and it never misses a drop.',
     voice: 'Drum machine and turntables',
   },
 };

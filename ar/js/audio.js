@@ -1,5 +1,6 @@
-// Funkin' AR: a small Web Audio synth and step sequencer.
-// All sounds are synthesized live; there are no audio files.
+// Funkin' AR: a small Web Audio synth and step sequencer, plus playback of
+// music files the user loads from their own device.
+
 
 export const midiToHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
@@ -118,8 +119,10 @@ export class AudioEngine {
   }
 
   play(song) {
+    if (song.custom) return this.playFile(song);
     if (!this.unlock()) return;
     this.stop(true);
+    this.kind = 'synth';
     const c = this.ctx;
     const main = c.createGain();
     main.gain.value = 1;
@@ -150,8 +153,14 @@ export class AudioEngine {
       g.setValueAtTime(g.value, t);
       g.linearRampToValueAtTime(0, t + 0.08);
       const old = this.bus;
-      setTimeout(() => { try { old.main.disconnect(); old.rev.disconnect(); } catch (_) { /* gone */ } }, 250);
+      setTimeout(() => { try { old.main.disconnect(); if (old.rev) old.rev.disconnect(); } catch (_) { /* gone */ } }, 250);
     }
+    if (this.sources) {
+      const t = this.ctx.currentTime + 0.1;
+      for (const src of this.sources) { try { src.stop(t); } catch (_) { /* not started */ } }
+      this.sources = null;
+    }
+    this.pending = [];
     this.bus = null;
     const was = this.playing;
     this.playing = false;
@@ -169,6 +178,14 @@ export class AudioEngine {
   // Position of what you are hearing right now.
   position() {
     if (!this.playing || !this.song) return null;
+    if (this.kind === 'file') {
+      const s = this.song;
+      const el = this.now - this.startTime;
+      if (el < 0) return { step: 0, beatFloat: 0, progress: 0, started: false };
+      const inPass = el % s.duration;
+      const bf = ((inPass - s.offset) * s.bpm) / 60;
+      return { step: bf * 4, beatFloat: bf, progress: inPass / s.duration, started: true };
+    }
     const el = (this.now - this.startTime) / this.stepDur;
     if (el < 0) return { step: 0, beatFloat: el / 4, progress: 0, started: false };
     const whole = Math.floor(el);
@@ -184,8 +201,94 @@ export class AudioEngine {
     return out;
   }
 
+  // ---------- user's own music files ----------
+  async decode(file) {
+    this.unlock();
+    const data = await file.arrayBuffer();
+    return new Promise((resolve, reject) => this.ctx.decodeAudioData(data, resolve, (e) => reject(e || new Error('decode failed'))));
+  }
+
+  // song: { custom: true, title, bpm, offset, duration,
+  //         tracks: [{ buffer, role: 'music'|'opp'|'player'|'both', onsets: [{ t, dir, dur }] }] }
+  playFile(song) {
+    if (!this.unlock()) return;
+    this.stop(true);
+    const c = this.ctx;
+    this.kind = 'file';
+    this.song = song;
+    this.stepDur = 60 / song.bpm / 4;
+    const main = c.createGain();
+    main.gain.value = 1;
+    main.connect(c.destination);
+    this.bus = { main, rev: null, drums: main, music: main, vox: main };
+    this.trackNodes = song.tracks.map(() => { const g = c.createGain(); g.connect(main); return g; });
+    this.sources = [];
+    this.pending = [];
+    this.startTime = c.currentTime + 0.12;
+    this.nextPass = this.startTime;
+    this.schedulePass();
+    this.lastBeat = null;
+    this.playing = true;
+    this.events.length = 0;
+    this.timer = setInterval(() => this.tick(), 25);
+    this.emitChange();
+  }
+
+  schedulePass() {
+    const c = this.ctx;
+    const t = this.nextPass;
+    this.song.tracks.forEach((tr, i) => {
+      const src = c.createBufferSource();
+      src.buffer = tr.buffer;
+      src.connect(this.trackNodes[i]);
+      src.start(t);
+      src.onended = () => { if (this.sources) this.sources = this.sources.filter((x) => x !== src); };
+      this.sources.push(src);
+    });
+    // Queue this pass's vocal hits on the audio clock.
+    const s = this.song;
+    const beatLen = 60 / s.bpm;
+    s.tracks.forEach((tr) => {
+      if (tr.role === 'music' || !tr.onsets) return;
+      for (const o of tr.onsets) {
+        const b = Math.floor(Math.max(0, o.t - s.offset) / beatLen);
+        const who = tr.role === 'player' || tr.role === 'opp' ? tr.role : (Math.floor(b / 16) % 2 ? 'player' : 'opp');
+        this.pending.push({ type: 'vox', time: t + o.t, who, dir: o.dir, dur: o.dur });
+      }
+    });
+    this.pending.sort((a, b) => a.time - b.time);
+    this.nextPass = t + this.song.duration;
+  }
+
+  tickFile() {
+    const c = this.ctx;
+    const s = this.song;
+    const now = c.currentTime;
+    if (now > this.nextPass - 0.3) this.schedulePass();
+    const el = now - this.startTime;
+    if (el < 0) return;
+    const pass = Math.floor(el / s.duration);
+    const inPass = el - pass * s.duration;
+    const beatLen = 60 / s.bpm;
+    const b = Math.floor((inPass - s.offset) / beatLen);
+    if (b >= 0) {
+      const key = pass * 100000 + b;
+      if (key !== this.lastBeat) {
+        this.lastBeat = key;
+        const t = this.startTime + pass * s.duration + s.offset + b * beatLen;
+        this.events.push({ type: 'beat', time: t, step: b * 4 });
+        this.events.push({ type: 'kick', time: t });
+        if (b % 2 === 1) this.events.push({ type: 'snare', time: t });
+        this.events.push({ type: 'hat', time: t + beatLen / 2 });
+      }
+    }
+    while (this.pending.length && this.pending[0].time < now + 0.15) this.events.push(this.pending.shift());
+    this.events.sort((a, b2) => a.time - b2.time);
+  }
+
   tick() {
     if (!this.playing) return;
+    if (this.kind === 'file') { this.tickFile(); return; }
     const c = this.ctx;
     const ahead = c.currentTime + 0.16;
     const s = this.song;
