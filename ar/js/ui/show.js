@@ -1,0 +1,535 @@
+// One performance: loads the song, opens AR (or the 3D view), lets you place
+// the characters, then plays the battle with the HUD (play/pause, seek,
+// restart, exit, character and lighting panels).
+
+import { $, h, add, clear, formatTime } from '../util/dom.js';
+import { prepareBattle, SIDE_LABEL } from '../game/battle.js';
+import { audioContext } from '../audio/player.js';
+import { ARMode } from '../xr/ar.js';
+import { PreviewMode } from '../xr/preview.js';
+import { CastGestures } from '../xr/gestures.js';
+import { LoadError } from '../mods/model.js';
+import { ENGINE_LABEL } from '../mods/library.js';
+import { setIcon } from './icons.js';
+import { fillIcon, toast } from './common.js';
+
+const SIZE_LABEL = { auto: 'Size: Auto', life: 'Size: Life', table: 'Size: Tabletop' };
+
+export class Show {
+  /**
+   * @param {() => import('../render/world.js').World} getWorld
+   * @param {object} o  { library, settings, saveSettings(), onExit() }
+   */
+  constructor(getWorld, o) {
+    this.getWorld = getWorld;
+    this.o = o;
+    this.ui = $('#view-ui');
+    this.active = false;
+    this.ui.addEventListener('beforexrselect', (e) => e.preventDefault());
+    setIcon($('#hud-exit'), 'close');
+    setIcon($('#hud-cast'), 'cast');
+    setIcon($('#hud-light'), 'light');
+    setIcon($('#hud-restart'), 'restart');
+    setIcon($('#hud-move'), 'move');
+    setIcon($('#hud-play'), 'pause');
+    $('#hud-exit').addEventListener('click', () => this.exit());
+    $('#hud-play').addEventListener('click', () => this.togglePlay());
+    $('#hud-restart').addEventListener('click', () => this.restart());
+    $('#hud-move').addEventListener('click', () => this.moveCharacters());
+    $('#hud-cast').addEventListener('click', () => this.togglePanel('cast'));
+    $('#hud-light').addEventListener('click', () => this.togglePanel('light'));
+    $('#hud-place').addEventListener('click', () => this.place());
+    $('#hud-size').addEventListener('click', () => this.cycleSize());
+    const seek = $('#hud-seek');
+    seek.addEventListener('input', () => { this.seeking = true; this.showTime(this.seekValue()); });
+    seek.addEventListener('change', () => { this.seeking = false; this.seekTo(this.seekValue()); });
+    $('#touch-layer').addEventListener('click', () => { if (this.ar && this.ar.state === 'placing') this.place(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden && this.audio?.playing) this.pause(); });
+  }
+
+  get audio() { return this.battle?.audio || null; }
+
+  seekValue() {
+    const v = +$('#hud-seek').value / 1000;
+    return v * (this.battle ? this.battle.end : 0);
+  }
+
+  /**
+   * Start a song. Called from the PLAY tap: AR must be requested before any await.
+   * @param {object} song
+   * @param {{difficulty:string, choices:object, mode:'ar'|'preview'}} opts
+   */
+  begin(song, opts) {
+    if (this.active) return;
+    this.active = true;
+    this.song = song;
+    this.opts = opts;
+    this.battle = null;
+    this.started = false;
+    this.ended = false;
+    this.seeking = false;
+    this.lastShown = null;
+    this.lastCountdown = null;
+    audioContext(); // unlock audio inside the tap
+
+    const world = this.getWorld();
+    this.world = world;
+    document.body.classList.add('in-view');
+    document.body.classList.toggle('in-ar', opts.mode === 'ar');
+    $('#home').hidden = true;
+    this.ui.hidden = false;
+    $('#endcard').hidden = true;
+    this.closePanel();
+    $('#hud-song').textContent = song.name;
+    const diff = song.difficulties.find((d) => d.id === opts.difficulty);
+    $('#hud-sub').textContent = `${song.mod.name}${diff ? ` · ${diff.label}` : ''}`;
+    $('#transport').hidden = true;
+    $('#placebar').hidden = true;
+    $('#hud-cast').hidden = true;
+    $('#hud-move').title = opts.mode === 'ar' ? 'Move characters' : 'Re-center view';
+    $('#hud-move').setAttribute('aria-label', $('#hud-move').title);
+    this.setLoading(`Loading ${song.name}`, 'Reading the chart…', 0);
+    world.clock = null;
+    world.onTick = (t, dt) => this.tick(t, dt);
+    world.start();
+
+    let arStart = null;
+    if (opts.mode === 'ar') {
+      this.ar = new ARMode(world, this.ui);
+      this.ar.sizeMode = this.o.settings.sizeMode || 'auto';
+      this.ar.addEventListener('state', (e) => this.onARState(e.detail.state));
+      this.ar.addEventListener('end', () => { if (this.active) this.exit(true); });
+      this.ar.addEventListener('visibility', (e) => { if (e.detail === 'hidden' && this.audio?.playing) this.pause(); });
+      this.ar.addEventListener('tap', () => this.togglePlay());
+      this.ar.addEventListener('placerequest', () => this.place());
+      arStart = this.ar.start(); // requests the AR session right now (needs the tap)
+      this.gestures = new CastGestures($('#touch-layer'), {
+        world,
+        camera: () => world.renderer.xr.getCamera(),
+        moveGroup: true,
+        enabled: () => this.ar && this.ar.state === 'placed',
+        onSelect: () => this.refreshPanel(),
+        onChange: (kind) => this.onArrange(kind),
+      });
+    } else {
+      this.ar = null;
+    }
+
+    this.abort = new AbortController();
+    const load = prepareBattle(this.o.library, song, {
+      difficulty: opts.difficulty,
+      choices: opts.choices,
+      maxTextureSize: world.maxTextureSize,
+      signal: this.abort.signal,
+      onProgress: (label, f) => this.setLoading(null, label, f * 0.9),
+    });
+
+    if (arStart) {
+      arStart.then((features) => {
+        if (!features.domOverlay) toast('This browser shows no buttons in AR: tap to place, tap again to pause, use Back to exit.');
+      }, (err) => {
+        this.arFailed = true;
+        this.abort.abort();
+        this.showError({
+          title: 'AR could not start',
+          message: err.name === 'NotAllowedError' ? 'Camera access was not allowed, or AR was cancelled.' : (err.message || String(err)),
+          detail: 'You can watch the battle in the 3D view instead.',
+        }, true);
+      });
+    }
+
+    load.then(async (battle) => {
+      if (!this.active || this.arFailed) { battle.dispose(); return; }
+      this.battle = battle;
+      battle.audio.userOffset = this.o.settings.offset || 0;
+      battle.audio.setVolume(this.o.settings.volume ?? 1);
+      battle.audio.addEventListener('ended', () => this.onEnded());
+      await world.build(battle, (label, f) => this.setLoading(null, label, 0.9 + f * 0.1));
+      if (!this.active) return;
+      world.clock = () => this.idleTime();
+      $('#hud-cast').hidden = false;
+      if (battle.warnings.length) {
+        console.warn('Song warnings:\n' + battle.warnings.join('\n'));
+        toast(`${battle.warnings.length} warning${battle.warnings.length > 1 ? 's' : ''} while loading (see Characters panel).`);
+      }
+      this.hideLoading();
+      if (this.ar) {
+        this.onARState(this.ar.state);
+      } else {
+        this.preview = new PreviewMode(world, world.canvas, { onSelect: () => this.refreshPanel(), onChange: (k) => this.onArrange(k) });
+        this.preview.start();
+        this.startSong();
+      }
+    }, (err) => {
+      if (!this.active || this.arFailed) return;
+      if (err && err.name === 'AbortError') return;
+      console.error(err);
+      this.showError(err instanceof LoadError
+        ? { title: 'This song can\'t be loaded', message: err.message, detail: err.detail, path: err.path }
+        : { title: 'Something went wrong', message: err.message || String(err) });
+    });
+  }
+
+  /** Loops the first beats so the characters idle-dance while you place them. */
+  idleTime() {
+    const b = this.battle;
+    const loop = b.crochet * 4;
+    return b.startTime - b.crochet * 8 + (performance.now() % loop);
+  }
+
+  // ---------------------------------------------------------------- loading / errors
+
+  setLoading(title, label, f) {
+    const box = $('#hud-loading');
+    box.hidden = false;
+    if (title) $('.hl-title', box).textContent = title;
+    if (label) $('.hl-label', box).textContent = label;
+    $('.bar i', box).style.width = `${Math.round(Math.max(0, Math.min(1, f)) * 100)}%`;
+    $('.hl-error', box).hidden = true;
+    $('.bar', box).hidden = false;
+    $('.hl-label', box).hidden = false;
+  }
+
+  hideLoading() { $('#hud-loading').hidden = true; }
+
+  showError(e, offerPreview = false) {
+    const box = $('#hud-loading');
+    box.hidden = false;
+    $('.hl-title', box).textContent = e.title;
+    $('.bar', box).hidden = true;
+    $('.hl-label', box).hidden = true;
+    const err = clear($('.hl-error', box));
+    err.hidden = false;
+    add(err,
+      h('p', null, e.message),
+      e.detail ? h('p', null, e.detail) : null,
+      e.path ? h('p', { class: 'path' }, `File: ${e.path}`) : null,
+      h('div', { class: 'row' },
+        offerPreview ? h('button', { class: 'btn', type: 'button', onclick: () => this.retryInPreview() }, 'Use 3D view') : null,
+        h('button', { class: 'btn ghost', type: 'button', onclick: () => this.exit() }, 'Back to songs')),
+    );
+    $('#hud-hint').hidden = true;
+  }
+
+  async retryInPreview() {
+    const { song, opts } = this;
+    await this.exit(true, true);
+    this.begin(song, { ...opts, mode: 'preview' });
+  }
+
+  // ---------------------------------------------------------------- AR flow
+
+  onARState(state) {
+    const hint = $('#hud-hint');
+    const ready = !!this.battle && !!this.world.cast.slots.length;
+    $('#placebar').hidden = !(state === 'placing' && ready);
+    $('#hud-size').textContent = SIZE_LABEL[this.ar?.sizeMode || 'auto'];
+    if (state === 'starting') {
+      hint.hidden = false;
+      hint.innerHTML = '<span class="spin"></span>Starting the camera…';
+    } else if (state === 'scanning') {
+      hint.hidden = false;
+      hint.innerHTML = '<span class="spin"></span>Point at the floor and move your phone slowly';
+    } else if (state === 'placing') {
+      hint.hidden = false;
+      hint.textContent = ready ? 'Tap to put the characters here' : 'Floor found! Loading the characters…';
+    } else if (state === 'placed') {
+      hint.hidden = true;
+      $('#transport').hidden = !this.battle;
+      if (this.battle && !this.started) this.startSong();
+    }
+  }
+
+  place() {
+    if (!this.ar || !this.battle || !this.world.cast.slots.length) return;
+    this.ar.place();
+  }
+
+  cycleSize() {
+    if (!this.ar) return;
+    const order = ['auto', 'life', 'table'];
+    this.ar.sizeMode = order[(order.indexOf(this.ar.sizeMode) + 1) % order.length];
+    this.o.settings.sizeMode = this.ar.sizeMode;
+    this.o.saveSettings();
+    $('#hud-size').textContent = SIZE_LABEL[this.ar.sizeMode];
+  }
+
+  moveCharacters() {
+    if (this.ar) {
+      this.ar.replace();
+      $('#transport').hidden = false;
+    } else if (this.preview) {
+      this.preview.frame();
+    }
+  }
+
+  onArrange(kind) {
+    // after moving everyone in AR, re-anchor at the new spot
+    if (this.ar && kind === 'group-end') this.ar.requestAnchor();
+    if (this.panel === 'cast') this.refreshPanel();
+  }
+
+  // ---------------------------------------------------------------- song control
+
+  startSong() {
+    const b = this.battle;
+    if (!b) return;
+    this.started = true;
+    this.ended = false;
+    $('#endcard').hidden = true;
+    $('#transport').hidden = false;
+    b.audio.play(b.startTime, { countdown: true, crochet: b.crochet });
+    this.world.clock = () => b.audio.position;
+    this.updatePlayIcon();
+  }
+
+  togglePlay() {
+    const a = this.audio;
+    if (!a) return;
+    if (!this.started) { this.startSong(); return; }
+    if (this.ended) { this.restart(); return; }
+    if (a.playing) this.pause(); else { a.play(); this.updatePlayIcon(); }
+  }
+
+  pause() {
+    this.audio?.pause();
+    this.updatePlayIcon();
+  }
+
+  restart() {
+    if (!this.battle) return;
+    if (this.ar && this.ar.state !== 'placed') return;
+    this.startSong();
+  }
+
+  seekTo(ms) {
+    if (!this.battle) return;
+    this.ended = false;
+    $('#endcard').hidden = true;
+    if (!this.started) { this.started = true; this.world.clock = () => this.battle.audio.position; }
+    this.audio.seek(Math.max(0, ms));
+    this.updatePlayIcon();
+  }
+
+  updatePlayIcon() {
+    const playing = !!this.audio?.playing;
+    setIcon($('#hud-play'), playing ? 'pause' : 'play');
+    $('#hud-play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+  }
+
+  onEnded() {
+    this.ended = true;
+    this.updatePlayIcon();
+    const card = clear($('#endcard'));
+    card.hidden = false;
+    card.append(
+      h('h2', null, 'Song cleared!'),
+      h('p', null, `${this.song.name} · ${this.song.mod.name}`),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', type: 'button', onclick: () => this.restart() }, 'Play again'),
+        h('button', { class: 'btn ghost', type: 'button', onclick: () => this.exit() }, 'Songs')),
+    );
+  }
+
+  // ---------------------------------------------------------------- per frame HUD
+
+  showTime(ms) {
+    const b = this.battle;
+    if (!b) return;
+    const cur = Math.max(0, ms);
+    const label = formatTime(cur);
+    if (label !== this.lastShown) {
+      this.lastShown = label;
+      $('#t-cur').textContent = label;
+      $('#t-end').textContent = formatTime(b.end);
+    }
+  }
+
+  tick(t) {
+    const b = this.battle;
+    if (!b || !this.started) return;
+    if (!this.seeking) {
+      this.showTime(t);
+      const f = Math.max(0, Math.min(1, t / b.end));
+      const seek = $('#hud-seek');
+      const v = Math.round(f * 1000);
+      if (+seek.value !== v) { seek.value = String(v); seek.style.setProperty('--p', `${f * 100}%`); }
+    }
+    // 3, 2, 1, GO!
+    let k = null;
+    if (t < 0 && this.audio.playing) {
+      const beat = Math.floor(t / b.crochet); // -4..-1
+      if (beat >= -4 && beat <= -1) k = beat + 4;
+    }
+    if (k !== this.lastCountdown) {
+      this.lastCountdown = k;
+      const box = clear($('#countdown'));
+      if (k !== null) {
+        box.style.setProperty('--beat', `${b.crochet / 1000}s`);
+        const imgs = [null, b.countdown.ready, b.countdown.set, b.countdown.go];
+        const text = ['3', 'Ready?', 'Set', 'Go!'];
+        box.append(imgs[k] ? h('img', { class: 'cd', src: imgs[k], alt: text[k] }) : h('div', { class: 'cd' }, text[k]));
+      }
+    }
+    if (this.panel === 'light' && performance.now() - (this.panelRefresh || 0) > 600) this.refreshPanel();
+  }
+
+  // ---------------------------------------------------------------- panels
+
+  togglePanel(name) {
+    if (this.panel === name) { this.closePanel(); return; }
+    this.panel = name;
+    $('#hud-cast').classList.toggle('on', name === 'cast');
+    $('#hud-light').classList.toggle('on', name === 'light');
+    this.refreshPanel();
+  }
+
+  closePanel() {
+    this.panel = null;
+    $('#panel').hidden = true;
+    $('#hud-cast').classList.remove('on');
+    $('#hud-light').classList.remove('on');
+  }
+
+  refreshPanel() {
+    const box = $('#panel');
+    if (!this.panel || !this.world) { box.hidden = true; return; }
+    this.panelRefresh = performance.now();
+    if (this.panel === 'light' && box.contains(document.activeElement) && document.activeElement.type === 'range') return;
+    clear(box);
+    box.hidden = false;
+    if (this.panel === 'cast') this.renderCastPanel(box);
+    else this.renderLightPanel(box);
+  }
+
+  renderCastPanel(box) {
+    const cast = this.world.cast;
+    box.append(h('h3', null, 'Characters'));
+    box.append(h('p', { class: 'note' }, this.ar
+      ? 'Drag a character to move it. Pinch to resize, twist with two fingers to turn. Drag the floor to move everyone.'
+      : 'Drag a character to move it; select one and pinch or scroll to resize. Drag elsewhere to look around.'));
+    for (const s of cast.slots) {
+      const entry = s.active || s.entries.values().next().value;
+      if (!entry) continue;
+      const icon = h('div', { class: 'hicon' });
+      fillIcon(icon, this.o.library, entry.actor.assets.mod || this.song.mod, entry.actor.assets.def.healthIcon || entry.actor.assets.def.name);
+      const vis = h('input', { type: 'checkbox', 'aria-label': `Show ${entry.actor.assets.def.name}`, checked: s.hidden ? undefined : true, onchange: (e) => { s.hidden = !e.target.checked; cast.updateCatcher(); } });
+      const size = h('input', {
+        type: 'range', min: '0.3', max: '3', step: '0.05', value: String(s.user.scale), 'aria-label': `Size of ${entry.actor.assets.def.name}`,
+        oninput: (e) => { s.user.scale = +e.target.value; cast.applySlot(s); cast.updateCatcher(); },
+      });
+      const row = h('div', { class: `castrow${cast.selected === s ? ' sel' : ''}`, onclick: (e) => {
+        if (e.target.tagName === 'INPUT') return;
+        cast.selected = cast.selected === s ? null : s;
+        this.refreshPanel();
+      } },
+      icon,
+      h('div', null, h('div', { class: 'nm' }, entry.actor.assets.def.name), h('div', { class: 'sd' }, s.label || SIDE_LABEL[s.side] || s.side)),
+      h('label', { class: 'toggle', title: 'Show' }, vis, h('i')),
+      size);
+      box.append(row);
+    }
+    box.append(h('div', { class: 'row', style: { display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap' } },
+      h('button', { class: 'btn small ghost', type: 'button', onclick: () => { cast.resetUser(); this.refreshPanel(); } }, 'Reset positions'),
+      h('button', { class: 'btn small ghost', type: 'button', onclick: () => { cast.setYaw(0); if (!this.ar) cast.setScale(1); this.refreshPanel(); } }, 'Reset turn')));
+    if (this.battle?.warnings.length) {
+      box.append(h('h4', null, 'Loading notes'), h('ul', { class: 'warnlist' }, this.battle.warnings.map((w) => h('li', null, w))));
+    }
+    const b = this.battle;
+    if (b) {
+      box.append(h('h4', null, 'Song'), h('div', { class: 'kv' },
+        h('b', null, 'Engine'), h('span', null, ENGINE_LABEL[this.song.engine] || this.song.engine),
+        h('b', null, 'BPM'), h('span', null, String(Math.round(b.chart.bpm * 100) / 100)),
+        h('b', null, 'Music'), h('span', null, [b.audioFiles.inst, ...b.audioFiles.vocals].map((p) => p.split('/').pop()).join(', '))));
+    }
+  }
+
+  renderLightPanel(box) {
+    const L = this.world.lighting;
+    const info = L.info();
+    const src = { xr: 'Measured by the camera (ARCore)', room: this.ar ? 'Default (waiting for the camera estimate)' : 'Studio light', camera: 'Estimated from the camera image', manual: 'Manual' }[info.source] || info.source;
+    const occ = this.world.occlusion;
+    const occText = !this.ar ? 'Only in AR' : !this.ar.features.depth ? 'Not supported on this device' : !occ.enabled ? 'Off' : occ.calibrated ? 'On' : 'Calibrating…';
+    box.append(h('h3', null, 'Light & sync'),
+      h('div', { class: 'kv' },
+        h('b', null, 'Light'), h('span', null, src),
+        h('b', null, 'Color'), h('span', null, h('span', { class: 'swatch', style: { background: kelvinCss(info.kelvin) } }), `${info.kelvin} K`),
+        h('b', null, 'Direction'), h('span', null, `${info.azimuth}° around, ${info.elevation}° up`),
+        h('b', null, 'Reflections'), h('span', null, info.reflections ? 'Real environment' : 'Off'),
+        h('b', null, 'Occlusion'), h('span', null, occText)));
+
+    const slider = (label, min, max, step, value, fmt, oninput) => {
+      const val = h('span', { class: 'val' }, fmt(value));
+      return h('div', { class: 'prow' }, h('span', null, label),
+        h('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), 'aria-label': label,
+          oninput: (e) => { val.textContent = fmt(+e.target.value); oninput(+e.target.value); } }), val);
+    };
+    const toggle = (label, checked, onchange) => h('div', { class: 'prow' }, h('span', null, label),
+      h('label', { class: 'toggle' }, h('input', { type: 'checkbox', checked: checked ? true : undefined, 'aria-label': label, onchange: (e) => onchange(e.target.checked) }), h('i')));
+
+    add(box, h('h4', null, 'Look'),
+      toggle('Shadows', this.world.cast.showShadows, (v) => { this.world.cast.showShadows = v; }),
+      this.ar && this.ar.features.depth ? toggle('Hide behind real objects', occ.enabled, (v) => { occ.enabled = v; if (!v) occ.active = false; }) : null,
+      slider('Brightness', 0.4, 2, 0.05, L.userExposure, (v) => `${Math.round(v * 100)}%`, (v) => { L.userExposure = v; }),
+      toggle('Set light by hand', L.manual.enabled, (v) => { L.manual.enabled = v; if (!v) { if (!L.xr) L.setRoomDefault(); } this.refreshPanel(); }));
+    if (L.manual.enabled) {
+      const m = L.manual;
+      box.append(
+        slider('Direction', 0, 360, 1, m.azimuth, (v) => `${v}°`, (v) => { m.azimuth = v; }),
+        slider('Height', 10, 90, 1, m.elevation, (v) => `${v}°`, (v) => { m.elevation = v; }),
+        slider('Strength', 0.2, 2, 0.05, m.intensity, (v) => `${Math.round(v * 100)}%`, (v) => { m.intensity = v; }),
+        slider('Warmth', 2000, 9000, 100, m.kelvin, (v) => `${v} K`, (v) => { m.kelvin = v; }));
+    }
+    const a = this.audio;
+    box.append(h('h4', null, 'Sound'),
+      slider('Volume', 0, 1, 0.01, this.o.settings.volume ?? 1, (v) => `${Math.round(v * 100)}%`, (v) => { this.o.settings.volume = v; a?.setVolume(v); this.o.saveSettings(); }),
+      slider('Sync offset', -300, 300, 5, this.o.settings.offset || 0, (v) => `${v > 0 ? '+' : ''}${v} ms`, (v) => { this.o.settings.offset = v; if (a) a.userOffset = v; this.o.saveSettings(); }),
+      h('p', { class: 'note' }, 'If the characters move before the beat you hear (e.g. with Bluetooth headphones), raise the sync offset.'));
+  }
+
+  // ---------------------------------------------------------------- exit
+
+  async exit(fromSessionEnd = false, keepWorld = false) {
+    if (!this.active) return;
+    this.active = false;
+    this.abort?.abort();
+    this.closePanel();
+    this.gestures?.dispose();
+    this.gestures = null;
+    this.preview?.stop();
+    this.preview = null;
+    const ar = this.ar;
+    this.ar = null;
+    if (ar && !fromSessionEnd) await ar.end();
+    const w = this.world;
+    if (w) {
+      w.clock = null;
+      w.onTick = null;
+      w.onFrame = null;
+      w.clearBattle();
+      w.cast.selected = null;
+      w.cast.setScale(1);
+      w.cast.setYaw(0);
+      if (!keepWorld) w.stop();
+    }
+    if (this.battle) { this.battle.dispose(); this.battle = null; }
+    $('#countdown').textContent = '';
+    $('#hud-hint').hidden = true;
+    $('#hud-loading').hidden = true;
+    $('#endcard').hidden = true;
+    this.arFailed = false;
+    this.ui.hidden = true;
+    document.body.classList.remove('in-view', 'in-ar');
+    if (!keepWorld) this.o.onExit();
+  }
+}
+
+function kelvinCss(k) {
+  // rough blackbody tint for the swatch
+  const t = Math.max(1000, Math.min(12000, k)) / 100;
+  const r = t <= 66 ? 255 : 329.7 * Math.pow(t - 60, -0.1332);
+  const g = t <= 66 ? 99.47 * Math.log(t) - 161.12 : 288.12 * Math.pow(t - 60, -0.0755);
+  const b = t >= 66 ? 255 : t <= 19 ? 0 : 138.52 * Math.log(t - 10) - 305.04;
+  const c = (x) => Math.round(Math.max(0, Math.min(255, x)));
+  return `rgb(${c(r)},${c(g)},${c(b)})`;
+}
