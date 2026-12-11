@@ -1,484 +1,129 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#110d1d">
-<title>Funkin' AR Stage</title>
-<meta name="description" content="Put a rhythm-battle stage in your room. Pick a song, watch the sprite cast perform in AR, lit by your real-world light. Load your own spritesheets and music.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&display=swap">
-<script type="importmap">
-{
-  "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
-  }
-}
-</script>
-<style>
-  :root {
-    color-scheme: dark;
-    --bg: #110d1d;
-    --surface: #1a1530;
-    --surface-2: #231c3e;
-    --line: #352b59;
-    --text: #f4f0ff;
-    --muted: #a79ec8;
-    --left: #c24b99;
-    --down: #00c2ff;
-    --up: #2fe05a;
-    --right: #f9393f;
-    --glass: rgba(17, 13, 29, 0.72);
-    --font: "Chakra Petch", "Segoe UI", system-ui, sans-serif;
-    --safe-t: env(safe-area-inset-top, 0px);
-    --safe-b: env(safe-area-inset-bottom, 0px);
-    --safe-l: env(safe-area-inset-left, 0px);
-    --safe-r: env(safe-area-inset-right, 0px);
-  }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; }
-  body {
-    background: var(--bg);
-    color: var(--text);
-    font: 16px/1.5 var(--font);
-    -webkit-font-smoothing: antialiased;
-    overflow-x: hidden;
-  }
-  button { font: inherit; color: inherit; cursor: pointer; }
-  button:disabled { opacity: .5; cursor: default; }
-  :focus-visible { outline: 2px solid var(--down); outline-offset: 2px; }
-  [hidden] { display: none !important; }
-
-  /* ---------- 3D layers ---------- */
-  #bg {
-    position: fixed; inset: 0; z-index: 0; display: none;
-    background:
-      radial-gradient(60% 50% at 50% 38%, #3a2470 0%, transparent 70%),
-      radial-gradient(50% 40% at 15% 90%, rgba(194,75,153,.35), transparent 70%),
-      radial-gradient(50% 40% at 85% 90%, rgba(0,194,255,.25), transparent 70%),
-      linear-gradient(#1b1336, #0b0814);
-  }
-  #cam { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 0; background: #000; }
-  #gl { position: fixed; inset: 0; z-index: 1; display: none; touch-action: none; }
-  body.live #gl { display: block; }
-  body.mode-preview #bg { display: block; }
-  body.live { overflow: hidden; touch-action: none; }
-
-  /* ---------- Boot screen ---------- */
-  #boot {
-    position: relative; z-index: 2; min-height: 100%;
-    padding: calc(16px + var(--safe-t)) calc(16px + var(--safe-r)) calc(32px + var(--safe-b)) calc(16px + var(--safe-l));
-    background:
-      radial-gradient(800px 380px at 85% -120px, rgba(194,75,153,.26), transparent 70%),
-      radial-gradient(640px 340px at -10% 10%, rgba(0,194,255,.14), transparent 70%),
-      var(--bg);
-  }
-  .boot-inner { max-width: 560px; margin: 0 auto; display: grid; gap: 22px; }
-  .topline { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: .02em; }
-  .arrows { display: flex; gap: 3px; }
-  .arrows svg { width: 18px; height: 18px; }
-  .back { color: var(--muted); text-decoration: none; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; padding: 8px 4px; }
-  .back:hover { color: var(--text); }
-  h1 { margin: 0; font-weight: 700; font-size: clamp(38px, 11vw, 60px); line-height: .98; letter-spacing: -.01em; text-shadow: 0 4px 0 #000; }
-  h1 .a { color: var(--left); } h1 .b { color: var(--down); }
-  .lede { margin: 10px 0 0; color: var(--muted); font-size: 16.5px; max-width: 52ch; }
-  h2 { margin: 0 0 10px; font-size: 14px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); display: flex; align-items: center; gap: 10px; }
-  h2 .n { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; background: var(--surface-2); border: 1px solid var(--line); color: var(--up); font-size: 13px; letter-spacing: 0; }
-
-  .songs { display: grid; gap: 10px; }
-  .song {
-    width: 100%; text-align: left; border: 1px solid var(--line); background: var(--surface);
-    border-radius: 14px; padding: 14px 16px; display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: center;
-    transition: border-color .12s, background .12s, transform .08s;
-  }
-  .song:active { transform: scale(.99); }
-  .song[aria-checked="true"] { border-color: var(--up); background: linear-gradient(90deg, rgba(47,224,90,.12), var(--surface) 60%); box-shadow: 0 0 0 1px var(--up) inset; }
-  .song .meta { display: grid; gap: 2px; min-width: 0; }
-  .song .meta b { font-size: 20px; font-weight: 700; line-height: 1.15; }
-  .song .meta span { color: var(--muted); font-size: 14px; }
-  .song .facts { display: grid; justify-items: end; gap: 2px; font-size: 13px; color: var(--muted); white-space: nowrap; }
-  .song .facts span:first-child { color: var(--text); font-weight: 600; font-size: 14px; }
-  .song[data-level="1"] .facts span:first-child { color: var(--up); }
-  .song[data-level="2"] .facts span:first-child { color: #ffd23f; }
-  .song[data-level="3"] .facts span:first-child { color: var(--right); }
-  .pips { display: grid; gap: 4px; }
-  .pips i { width: 8px; height: 8px; border-radius: 2px; background: var(--line); display: block; }
-  .pips i.on { background: var(--text); }
-  .song[aria-checked="true"] .pips i.on { background: var(--up); }
-
-  .cast-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-  .who { border: 1px solid var(--line); background: var(--surface); border-radius: 12px; padding: 10px 8px; display: grid; justify-items: center; gap: 6px; text-align: center; }
-  .who .dot { width: 28px; height: 28px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 3px rgba(255,255,255,.06), 0 6px 16px -6px var(--c); }
-  .who canvas { width: 64px; height: 80px; background: radial-gradient(circle at 50% 70%, color-mix(in srgb, var(--c) 35%, transparent), transparent 70%); border-radius: 10px; }
-  .who b { font-size: 14px; font-weight: 600; }
-  .who span { font-size: 12px; color: var(--muted); line-height: 1.2; }
-
-  .start-box { display: grid; gap: 10px; }
-  .btn {
-    display: inline-flex; align-items: center; justify-content: center; gap: 10px; border-radius: 14px; border: 1px solid var(--line);
-    background: var(--surface-2); padding: 14px 20px; font-size: 18px; font-weight: 600; min-height: 52px;
-  }
-  .btn svg { width: 22px; height: 22px; flex: none; }
-  .btn.primary { background: var(--up); border-color: var(--up); color: #06140a; font-size: 20px; font-weight: 700; box-shadow: 0 4px 0 #147a2e, 0 12px 28px -12px rgba(47,224,90,.7); }
-  .btn.primary:active { transform: translateY(3px); box-shadow: 0 1px 0 #147a2e; }
-  .btn.primary small { font-weight: 600; opacity: .75; font-size: 15px; }
-  .linkish { background: none; border: 0; color: var(--down); font-size: 15px; padding: 8px; justify-self: center; text-decoration: underline; text-underline-offset: 3px; }
-  .note { margin: 0; font-size: 14px; color: var(--muted); }
-  .err { margin: 0; font-size: 14px; color: #ffb4b6; background: rgba(249,57,63,.12); border: 1px solid rgba(249,57,63,.35); padding: 10px 12px; border-radius: 10px; }
-  .feat { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 14px; color: var(--muted); }
-  .feat li { display: grid; grid-template-columns: 18px 1fr; gap: 8px; }
-  .feat li::before { content: ""; width: 8px; height: 8px; margin: 7px 0 0 4px; border-radius: 2px; background: var(--c, var(--up)); }
-  .feat b { color: var(--text); font-weight: 600; }
-
-  /* ---------- HUD ---------- */
-  #hud { position: fixed; inset: 0; z-index: 3; pointer-events: none; font-size: 15px; }
-  body.mode-xr #hud { pointer-events: auto; touch-action: none; }
-  #hud > * { pointer-events: auto; }
-  #hud .glass { background: var(--glass); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,.1); }
-  .top {
-    position: absolute; left: 0; right: 0; top: 0; padding: calc(10px + var(--safe-t)) calc(12px + var(--safe-r)) 0 calc(12px + var(--safe-l));
-    display: flex; gap: 8px; align-items: flex-start; pointer-events: none;
-  }
-  .top > * { pointer-events: auto; }
-  .song-chip { flex: 1; min-width: 0; border-radius: 14px; padding: 9px 12px 10px; display: grid; gap: 2px; }
-  .song-chip .row { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }
-  .song-chip b { font-size: 17px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .song-chip .turn { font-size: 13px; color: var(--up); font-weight: 600; white-space: nowrap; }
-  .song-chip .vs { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .bar { height: 4px; border-radius: 4px; background: rgba(255,255,255,.12); overflow: hidden; margin-top: 4px; }
-  .bar i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, var(--left), var(--down), var(--up), var(--right)); transform-origin: left; transform: scaleX(0); }
-  .icon-btn { width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; flex: none; border: 1px solid rgba(255,255,255,.1); }
-  .icon-btn svg { width: 22px; height: 22px; }
-
-  .light-chip {
-    position: absolute; left: calc(12px + var(--safe-l)); top: calc(86px + var(--safe-t));
-    border-radius: 999px; padding: 7px 12px 7px 8px; display: inline-flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 600; max-width: calc(100% - 24px);
-  }
-  .light-chip .sw { width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgba(255,255,255,.7); flex: none; }
-  .light-chip span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .panel {
-    position: absolute; left: calc(12px + var(--safe-l)); top: calc(126px + var(--safe-t)); width: min(320px, calc(100% - 24px));
-    border-radius: 16px; padding: 14px; display: grid; gap: 10px; font-size: 14px;
-  }
-  .panel h3 { margin: 0; font-size: 16px; }
-  .panel p { margin: 0; color: var(--muted); font-size: 13px; }
-  .panel dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; }
-  .panel dt { color: var(--muted); font-size: 13px; }
-  .panel dd { margin: 0; font-weight: 600; }
-  .meter { height: 6px; border-radius: 6px; background: rgba(255,255,255,.12); overflow: hidden; }
-  .meter i { display: block; height: 100%; background: #ffd23f; width: 0; }
-  .meter.cov i { background: var(--down); }
-  .compass { display: inline-flex; align-items: center; gap: 8px; }
-  .compass span.c { width: 28px; height: 28px; border-radius: 50%; border: 1.5px solid rgba(255,255,255,.4); position: relative; display: inline-block; }
-  .compass span.c i { position: absolute; left: 50%; top: 2px; width: 2px; height: 12px; margin-left: -1px; background: #ffd23f; border-radius: 2px; transform-origin: 50% 12px; }
-  .compass span.c::after { content: ""; position: absolute; left: 50%; bottom: -7px; width: 6px; height: 6px; margin-left: -3px; background: var(--text); border-radius: 50%; }
-
-  .hint {
-    position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%);
-    background: var(--glass); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-    border: 1px solid rgba(255,255,255,.12); border-radius: 999px; padding: 10px 16px; font-weight: 600; font-size: 15px;
-    max-width: calc(100% - 32px); text-align: center; pointer-events: none;
-  }
-  .char-card {
-    position: absolute; left: calc(12px + var(--safe-l)); right: calc(12px + var(--safe-r)); bottom: calc(150px + var(--safe-b));
-    max-width: 420px; margin: 0 auto; border-radius: 16px; padding: 12px 14px; display: grid; gap: 2px;
-    border-left: 4px solid var(--c) !important;
-  }
-  .char-card .hd { display: flex; align-items: baseline; gap: 8px; }
-  .char-card b { font-size: 20px; }
-  .char-card .role { color: var(--c); font-weight: 600; font-size: 14px; }
-  .char-card p { margin: 2px 0 0; color: #ddd6f5; font-size: 14px; }
-  .char-card .voice { color: var(--muted); font-size: 12.5px; }
-
-  .bottom {
-    position: absolute; left: 0; right: 0; bottom: 0;
-    padding: 0 calc(12px + var(--safe-r)) calc(12px + var(--safe-b)) calc(12px + var(--safe-l));
-    display: grid; gap: 8px; pointer-events: none;
-  }
-  .bottom > * { pointer-events: auto; }
-  .cast { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; width: 100%; max-width: 520px; justify-self: center; }
-  .cast button {
-    min-width: 0; border: 1px solid rgba(255,255,255,.12); background: var(--glass); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-    border-radius: 999px; padding: 6px 4px; font-size: 13.5px; font-weight: 600; display: inline-flex; gap: 5px; align-items: center; justify-content: center; min-height: 38px; white-space: nowrap;
-  }
-  .cast button i { width: 8px; height: 8px; border-radius: 50%; background: var(--c, #fff); flex: none; }
-  .cast button[aria-selected="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
-  .controls { display: grid; grid-template-columns: 1fr 1.25fr 1fr 1fr; gap: 8px; max-width: 520px; width: 100%; justify-self: center; }
-  .controls button {
-    border-radius: 14px; min-height: 58px; display: grid; justify-items: center; align-content: center; gap: 3px; font-size: 12.5px; font-weight: 600;
-    border: 1px solid rgba(255,255,255,.12); background: var(--glass); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); padding: 6px 4px;
-  }
-  .controls button svg { width: 22px; height: 22px; }
-  .controls .play { background: var(--right); border-color: var(--right); color: #fff; font-size: 15px; font-weight: 700; }
-  .controls .play .ic-play { display: none; }
-  .controls .play.stopped { background: var(--up); border-color: var(--up); color: #06140a; }
-  .controls .play.stopped .ic-play { display: block; }
-  .controls .play.stopped .ic-stop { display: none; }
-  .controls button[aria-pressed="true"] { background: #ffd23f; color: #1a1400; border-color: #ffd23f; }
-
-  .sheet-wrap { position: absolute; inset: 0; background: rgba(8,5,16,.55); display: grid; align-items: end; justify-items: center; padding: 12px; padding-bottom: calc(12px + var(--safe-b)); }
-  .sheet { width: 100%; max-width: 520px; background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 16px; display: grid; gap: 10px; max-height: 80vh; overflow: auto; }
-  .sheet .hd { display: flex; align-items: center; justify-content: space-between; }
-  .sheet h3 { margin: 0; font-size: 20px; }
-  .sheet .song { background: var(--surface-2); }
-  .sheet .icon-btn { width: 40px; height: 40px; background: var(--surface-2); }
-
-  .cast.many { display: flex; overflow-x: auto; scrollbar-width: none; justify-content: flex-start; }
-  .cast.many::-webkit-scrollbar { display: none; }
-  .cast.many button { flex: none; padding: 6px 12px; }
-  .song.own .plus { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: var(--surface-2); border: 1px dashed var(--muted); }
-  .song.own .plus svg { width: 16px; height: 16px; }
-  .song.own:not([aria-checked="true"]) { border-style: dashed; }
-  .music-panel { margin-top: 10px; display: grid; gap: 10px; padding: 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); }
-  .field { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
-  .field input, .track select, .sheet input[type=text], .sheet select {
-    font: inherit; font-size: 16px; color: var(--text); background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; min-width: 0; width: 100%;
-  }
-  .bpm { display: flex; gap: 8px; align-items: center; }
-  .bpm input { width: 90px; }
-  .bpm b { color: var(--text); font-weight: 600; margin-right: auto; }
-  .mini-btn { border: 1px solid var(--line); background: var(--surface-2); border-radius: 10px; min-width: 44px; min-height: 40px; font-weight: 700; }
-  .tracks { display: grid; gap: 8px; }
-  .track { display: grid; grid-template-columns: minmax(0, 1fr) 170px; gap: 8px; align-items: center; font-size: 14px; }
-  .track span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .import-btn { width: 100%; margin-top: 10px; font-size: 16px; }
-  .imported { display: grid; gap: 8px; margin-top: 10px; }
-  .imp-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 12px; background: var(--surface); border: 1px solid #ffd23f55; }
-  .imp-row .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--c); }
-  .imp-row b { display: block; font-size: 15px; }
-  .imp-row small { color: var(--muted); font-size: 12.5px; }
-  #import-sheet { position: fixed; z-index: 10; }
-  .imp-files { display: grid; gap: 8px; }
-  .file-pick { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 12px; border: 1px dashed var(--line); background: var(--surface-2); cursor: pointer; font-size: 14px; }
-  .file-pick b { font-size: 15px; }
-  .file-pick span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .file-pick input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-  .imp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .imp-preview { display: grid; justify-items: center; gap: 4px; background: repeating-conic-gradient(#2a2346 0 25%, #221c3a 0 50%) 0 0 / 20px 20px; border-radius: 12px; padding: 8px; }
-  .imp-preview canvas { width: 200px; height: 200px; }
-  .imp-preview small { color: var(--muted); font-size: 12.5px; text-align: center; }
-  .map-grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 10px; align-items: center; font-size: 14px; }
-  .map-grid select { font-size: 14px; padding: 7px 8px; }
-  @media (prefers-reduced-motion: no-preference) {
-    .sheet { animation: up .25s cubic-bezier(.2,.8,.2,1); }
-    @keyframes up { from { transform: translateY(20px); opacity: 0; } }
-  }
-  @media (min-width: 720px) {
-    .light-chip { top: calc(14px + var(--safe-t)); left: auto; right: calc(72px + var(--safe-r)); }
-    .panel { left: auto; right: calc(12px + var(--safe-r)); top: calc(70px + var(--safe-t)); }
-    .top .song-chip { max-width: 360px; }
-    .char-card { left: calc(16px + var(--safe-l)); right: auto; width: 320px; margin: 0; bottom: auto; top: calc(110px + var(--safe-t)); }
-  }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1b1033">
+  <meta name="description" content="Watch Friday Night Funkin' rap battles from your own mods in your room, in augmented reality.">
+  <title>FNF AR — Funkin' in your room</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/app.css">
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+  </script>
+  <script type="module" src="js/main.js"></script>
 </head>
 <body>
-<div id="bg"></div>
-<video id="cam" playsinline muted autoplay hidden></video>
+  <div class="bg" aria-hidden="true"><div class="bg-stripes"></div><div class="bg-glow"></div></div>
 
-<main id="boot">
-  <div class="boot-inner">
-    <div class="topline">
-      <div class="brand">
-        <span class="arrows" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path fill="#c24b99" d="M3 12 12 3v5h9v8h-9v5z"/></svg>
-          <svg viewBox="0 0 24 24"><path fill="#00c2ff" d="M12 21 3 12h5V3h8v9h5z"/></svg>
-          <svg viewBox="0 0 24 24"><path fill="#2fe05a" d="M12 3 21 12h-5v9H8v-9H3z"/></svg>
-          <svg viewBox="0 0 24 24"><path fill="#f9393f" d="M21 12 12 21v-5H3V8h9V3z"/></svg>
-        </span>
-        Funkin' AR
+  <!-- song selection: the first screen -->
+  <section id="home" class="screen" aria-label="Song selection">
+    <header class="topbar">
+      <div class="logo" aria-label="FNF AR">
+        <span class="logo-fnf">FNF</span><span class="logo-ar">AR</span>
       </div>
-      <a class="back" href="../">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 18l-6-6 6-6"/></svg>
-        FNF Injector
-      </a>
-    </div>
+      <div class="tagline">Friday Night Funkin' in your room</div>
+      <nav class="top-actions">
+        <button id="btn-add" class="btn small" type="button" hidden>+ Add mods</button>
+        <button id="btn-mods" class="btn small ghost" type="button" hidden>Mods</button>
+        <button id="btn-settings" class="icon-btn" type="button" aria-label="Settings" title="Settings"></button>
+      </nav>
+    </header>
 
-    <section>
-      <h1><span class="a">AR</span> Rap <span class="b">Stage</span></h1>
-      <p class="lede">Put a rhythm-battle stage on your floor or table. Pick a song, and the 2D sprite cast performs it in front of you, lit by the real light in your room. You can load your own spritesheets and music too.</p>
-    </section>
-
-    <section aria-labelledby="pick-h">
-      <h2 id="pick-h"><span class="n">1</span>Pick a song</h2>
-      <div class="songs" id="songs" role="radiogroup" aria-labelledby="pick-h"></div>
-      <input type="file" id="music-files" accept="audio/*,.ogg,.mp3,.wav,.m4a" multiple hidden>
-      <div class="music-panel" id="music-panel" hidden>
-        <p class="note" id="music-status" hidden></p>
-        <label class="field"><span>Title</span><input id="music-title" type="text" maxlength="28"></label>
-        <div class="field"><span>Tempo</span>
-          <div class="bpm"><input id="music-bpm" type="number" min="40" max="260" step="1" inputmode="numeric" aria-label="Beats per minute"><b>BPM</b>
-            <button type="button" class="mini-btn" id="bpm-half">½</button><button type="button" class="mini-btn" id="bpm-double">×2</button></div>
-        </div>
-        <p class="note">Detected automatically. If the characters bop at the wrong speed, try ½ or ×2.</p>
-        <div class="tracks" id="music-tracks"></div>
-        <p class="note">Pick several files to layer them, for example an instrumental and a vocal track. Characters hit poses when the vocals come in.</p>
-        <button type="button" class="linkish" id="music-change">Choose different files</button>
-      </div>
-    </section>
-
-    <section aria-labelledby="cast-h">
-      <h2 id="cast-h"><span class="n">2</span>Meet the cast</h2>
-      <div class="cast-row">
-        <div class="who" data-id="kiko" style="--c:#ff7a1a"><span class="dot"></span><b>Kiko</b><span>Challenger</span></div>
-        <div class="who" data-id="nova" style="--c:#ff3fae"><span class="dot"></span><b>Nova</b><span>Orbit-pop diva</span></div>
-        <div class="who" data-id="snapz" style="--c:#3fa34d"><span class="dot"></span><b>Snapz</b><span>Bayou boss</span></div>
-        <div class="who" data-id="unit7" style="--c:#19c3c3"><span class="dot"></span><b>Unit-7</b><span>Resident DJ</span></div>
-      </div>
-      <div class="imported" id="imported" hidden></div>
-      <button class="btn import-btn" id="import-open" type="button">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
-        Load your own spritesheet
-      </button>
-      <p class="note">Use a PNG spritesheet with its XML atlas (Sparrow format). It replaces the player, the opponent or the DJ. Files stay on this device.</p>
-    </section>
-
-    <section class="start-box" aria-labelledby="go-h">
-      <h2 id="go-h"><span class="n">3</span>Start</h2>
-      <button class="btn primary" id="start" type="button" disabled>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></svg>
-        <span>Checking your device…</span>
-        <small id="start-song"></small>
-      </button>
-      <button class="btn" id="start-alt" type="button" hidden>Use camera view instead</button>
-      <p class="note" id="mode-note"></p>
-      <p class="err" id="boot-error" role="alert" hidden></p>
-      <button class="linkish" id="start-3d" type="button">No camera? Open the 3D view</button>
-    </section>
-
-    <ul class="feat">
-      <li style="--c:var(--up)"><span><b>Real-world lighting.</b> The sprites take on your room's light colour and brightness, are shaded from the main light's direction, and cast shadows on your floor.</span></li>
-      <li style="--c:var(--down)"><span><b>Showcase mode.</b> Tap a cast member to put them on a turntable with their bio.</span></li>
-      <li style="--c:var(--left)"><span><b>Built-in songs or yours.</b> The three built-in songs are synthesized live. You can also load music files from your device. Stop or switch songs at any time.</span></li>
-      <li style="--c:#ffd23f"><span><b>Your own characters.</b> Load a spritesheet and it performs in AR, lit and shadowed like the rest of the cast.</span></li>
-    </ul>
-  </div>
-</main>
-
-<div class="sheet-wrap" id="import-sheet" hidden>
-  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="imp-h">
-    <div class="hd">
-      <h3 id="imp-h">Load a character</h3>
-      <button class="icon-btn" id="imp-close" type="button" aria-label="Close">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
-      </button>
-    </div>
-    <p class="note">Pick a spritesheet image and the XML atlas that came with it. Nothing is uploaded.</p>
-    <div class="imp-files">
-      <label class="file-pick"><b>Image (.png)</b><span id="imp-png-name">Choose file…</span><input type="file" id="imp-png" accept="image/png,image/*"></label>
-      <label class="file-pick"><b>Atlas (.xml)</b><span id="imp-xml-name">Choose file…</span><input type="file" id="imp-xml" accept=".xml,text/xml,application/xml"></label>
-    </div>
-    <p class="err" id="imp-err" role="alert" hidden></p>
-    <div id="imp-body" hidden style="display:grid;gap:12px">
-      <div class="imp-preview"><canvas id="imp-preview" width="400" height="400"></canvas><small id="imp-anim-label"></small></div>
-      <label class="field"><span>Name</span><input type="text" id="imp-name" maxlength="24"></label>
-      <div class="imp-grid">
-        <label class="field"><span>Replaces</span><select id="imp-slot"><option value="player">Player</option><option value="opponent">Opponent</option><option value="dj">DJ</option></select></label>
-        <label class="field"><span>Drawn facing</span><select id="imp-facing"><option value="left">Left</option><option value="right">Right</option></select></label>
-      </div>
-      <label class="field"><span>Size</span><input type="range" id="imp-size" min="0.4" max="2.5" step="0.05" value="1"></label>
-      <div class="field"><span>Animations (tap one to preview it)</span>
-        <div class="map-grid">
-          <span>Idle</span><select id="imp-map-idle"></select>
-          <span style="color:var(--left)">Left</span><select id="imp-map-L"></select>
-          <span style="color:var(--down)">Down</span><select id="imp-map-D"></select>
-          <span style="color:var(--up)">Up</span><select id="imp-map-U"></select>
-          <span style="color:var(--right)">Right</span><select id="imp-map-R"></select>
+    <main class="home-main">
+      <!-- shown until a folder is connected -->
+      <div id="connect" class="connect">
+        <div class="connect-card">
+          <div class="arrows" aria-hidden="true"><i class="a-l"></i><i class="a-d"></i><i class="a-u"></i><i class="a-r"></i></div>
+          <h1>Pick a song</h1>
+          <p class="lead">Connect your Friday Night Funkin' folder and every song from your installed mods shows up here.</p>
+          <div class="connect-actions">
+            <button id="btn-reopen" class="btn big" type="button" hidden></button>
+            <button id="btn-pick" class="btn big" type="button">Choose FNF folder</button>
+            <label id="lbl-upload" class="btn big alt" hidden>
+              Choose FNF folder
+              <input id="inp-folder" type="file" webkitdirectory directory multiple hidden>
+            </label>
+            <label class="btn alt">
+              Open a .zip
+              <input id="inp-zip" type="file" accept=".zip,application/zip,application/x-zip-compressed" multiple hidden>
+            </label>
+          </div>
+          <ul class="connect-notes">
+            <li>Pick the game folder (the one with <code>assets</code> and <code>mods</code>) or a single mod folder. Psych Engine, V-Slice (base game 0.3+), Codename Engine and classic/Kade mods are supported.</li>
+            <li id="note-android">On Android phones, folders can't always be picked: zip your FNF or mod folder with a file manager and open the .zip.</li>
+            <li>Your files are only read, on this device. Nothing is uploaded, changed or deleted.</li>
+          </ul>
+          <div id="scan-status" class="scan-status" hidden></div>
         </div>
       </div>
-      <button class="btn primary" id="imp-save" type="button">Save character</button>
-    </div>
-  </div>
-</div>
 
-<div id="hud" hidden>
-  <div class="top">
-    <div class="song-chip glass">
-      <div class="row"><b id="hud-title">–</b><span class="turn" id="hud-turn">Intro</span></div>
-      <span class="vs" id="hud-vs"></span>
-      <div class="bar"><i id="hud-progress"></i></div>
-    </div>
-    <button class="icon-btn glass" id="exit" type="button" aria-label="Exit">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
-    </button>
-  </div>
-
-  <button class="light-chip glass" id="light-chip" type="button" aria-expanded="false" aria-controls="light-panel">
-    <span class="sw"></span><span id="light-text">Lighting</span>
-  </button>
-  <div class="panel glass" id="light-panel" hidden>
-    <h3 id="lp-source">Lighting</h3>
-    <p id="lp-detail"></p>
-    <dl>
-      <dt>Colour</dt><dd id="lp-cct">–</dd>
-      <dt>Brightness</dt><dd><div class="meter"><i id="lp-bright"></i></div></dd>
-      <dt>Light type</dt><dd id="lp-hard">–</dd>
-      <dt>Main light</dt><dd class="compass"><span class="c" id="lp-compass" aria-hidden="true"><i></i></span><span id="lp-elev">–</span></dd>
-    </dl>
-    <div id="lp-cov-row" hidden>
-      <p style="margin-bottom:6px">Room captured for reflections</p>
-      <div class="meter cov"><i id="lp-cov"></i></div>
-    </div>
-    <p>The compass shows where the main light is coming from, relative to where you're facing.</p>
-  </div>
-
-  <div class="hint" id="hint" hidden></div>
-
-  <div class="char-card glass" id="char-card" hidden>
-    <div class="hd"><b></b><span class="role"></span></div>
-    <p></p>
-    <span class="voice"></span>
-  </div>
-
-  <div class="bottom">
-    <div class="cast" id="cast-tabs" role="tablist" aria-label="Show"></div>
-    <div class="controls">
-      <button type="button" id="btn-songs">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-        Songs
-      </button>
-      <button type="button" id="btn-play" class="play" aria-label="Stop the song">
-        <svg class="ic-stop" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-        <svg class="ic-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>
-        <span>Stop</span>
-      </button>
-      <button type="button" id="btn-lights" aria-pressed="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.4 1 2.5h6c0-1.1.3-1.8 1-2.5A6 6 0 0 0 12 3z"/></svg>
-        Stage lights
-      </button>
-      <button type="button" id="btn-place">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
-        <span>Recenter</span>
-      </button>
-    </div>
-  </div>
-
-  <div class="sheet-wrap" id="song-sheet" hidden>
-    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-h">
-      <div class="hd">
-        <h3 id="sheet-h">Change song</h3>
-        <button class="icon-btn" id="sheet-close" type="button" aria-label="Close">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
-        </button>
+      <!-- the song list -->
+      <div id="library" class="library" hidden>
+        <div class="lib-tabs" role="tablist" aria-label="Show">
+          <button id="tab-songs" class="lib-tab" type="button" role="tab" aria-selected="true" aria-controls="song-list">Songs <b id="n-songs">0</b></button>
+          <button id="tab-sheets" class="lib-tab" type="button" role="tab" aria-selected="false" aria-controls="sheet-grid">Sprite sheets <b id="n-sheets">0</b></button>
+        </div>
+        <div class="lib-tools">
+          <div class="search"><input id="search" type="search" placeholder="Search songs, mods, characters" autocomplete="off" aria-label="Search songs"></div>
+          <div id="mod-chips" class="chips" role="tablist" aria-label="Mods"></div>
+        </div>
+        <ol id="song-list" class="song-list" aria-label="Songs"></ol>
+        <ul id="sheet-grid" class="sheet-grid" aria-label="Sprite sheets" role="listbox" hidden></ul>
+        <div id="lib-empty" class="lib-empty" hidden></div>
       </div>
-      <div class="songs" id="song-list" role="radiogroup" aria-labelledby="sheet-h"></div>
-    </div>
-  </div>
-</div>
 
-<script>
-  // If the 3D engine can't load (offline, blocked CDN), say so instead of spinning forever.
-  setTimeout(function () {
-    if (document.documentElement.dataset.ready) return;
-    var b = document.getElementById('start');
-    var e = document.getElementById('boot-error');
-    b.querySelector('span').textContent = 'Could not load';
-    e.textContent = 'The 3D engine did not load. Check your connection and reload the page.';
-    e.hidden = false;
-  }, 12000);
-</script>
-<script type="module" src="./js/main.js"></script>
+      <aside id="details" class="details" hidden aria-live="polite"></aside>
+    </main>
+
+    <footer class="statusbar">
+      <span id="ar-status" class="pill">Checking AR…</span>
+      <span id="lib-status" class="muted"></span>
+    </footer>
+  </section>
+
+  <!-- 3D view (AR renders through the device compositor; this shows the 3D preview) -->
+  <canvas id="gl" aria-label="3D view"></canvas>
+
+  <!-- everything on top of the camera / 3D view (also the WebXR DOM overlay) -->
+  <div id="view-ui" hidden>
+    <div id="touch-layer"></div>
+    <div class="hud-top">
+      <button id="hud-exit" class="hud-btn" type="button" aria-label="Exit" title="Exit"></button>
+      <div class="hud-title"><b id="hud-song"></b><span id="hud-sub"></span></div>
+      <button id="hud-cast" class="hud-btn" type="button" aria-label="Characters" title="Characters"></button>
+      <button id="hud-light" class="hud-btn" type="button" aria-label="Lighting and sync" title="Lighting and sync"></button>
+    </div>
+    <div id="hud-hint" class="hint" hidden></div>
+    <div id="hud-loading" class="hud-loading" hidden>
+      <div class="hl-title">Loading</div>
+      <div class="bar"><i></i></div>
+      <div class="hl-label"></div>
+      <div class="hl-error" hidden></div>
+    </div>
+    <div id="countdown" class="countdown" aria-live="assertive"></div>
+    <div class="hud-bottom">
+      <div id="placebar" class="placebar" hidden>
+        <button id="hud-size" class="btn small ghost" type="button">Size: Auto</button>
+        <button id="hud-place" class="btn" type="button">Place characters here</button>
+      </div>
+      <div id="transport" class="transport">
+        <button id="hud-play" class="hud-btn big" type="button" aria-label="Pause"></button>
+        <button id="hud-restart" class="hud-btn" type="button" aria-label="Restart" title="Restart"></button>
+        <span id="t-cur" class="time">0:00</span>
+        <input id="hud-seek" class="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="Song position">
+        <span id="t-end" class="time">0:00</span>
+        <button id="hud-move" class="hud-btn" type="button" aria-label="Move characters" title="Move characters"></button>
+      </div>
+    </div>
+    <div id="panel" class="panel" hidden></div>
+    <div id="endcard" class="endcard" hidden></div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toasts" aria-live="polite"></div>
+  <noscript><p class="noscript">This app needs JavaScript.</p></noscript>
 </body>
 </html>
