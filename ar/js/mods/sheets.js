@@ -41,7 +41,8 @@ export function listSheets(mod) {
       if (!out.has(id.toLowerCase())) {
         out.set(id.toLowerCase(), {
           id, mod, rel: relDir, name, folder: relDir.split('/').slice(0, -1).join('/'),
-          image: null, atlas: joinPath(dir, files.get('animation.json').name), format: 'animate', size: 0,
+          image: null, atlas: joinPath(dir, files.get('animation.json').name), format: 'animate',
+          size: entries.reduce((n, e) => n + (e.isFile && /^(animation|spritemap\d*)\.(json|png|webp)$/i.test(e.name) ? vfs.entry(e.path)?.size || 0 : 0), 0),
           character: /^characters(\/|$)/i.test(relDir), usedBy: [],
         });
       }

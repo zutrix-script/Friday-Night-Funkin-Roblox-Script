@@ -1,0 +1,299 @@
+// End to end through camera mode (phones without WebXR AR), in Chromium
+// emulating an Android phone:
+//   - the camera is Chromium's fake camera playing a rendered room picture
+//     (tests/e2e/roomvideo.mjs), taken from a known pose;
+//   - the gyroscope is a virtual RelativeOrientationSensor driven through the
+//     DevTools protocol, and in a second run the deviceorientation event
+//     (sensor permission refused, as some browsers do).
+// Checks: Camera is the default on a phone without AR, the 3D camera matches
+// the video and the phone's tilt (characters land on the picture's floor),
+// they stay put when the phone turns, the light is estimated from the
+// picture, the presets and sliders work, exiting closes the camera, and a
+// refused camera offers the 3D view.
+//
+//   node tests/e2e/camera.e2e.mjs [screenshot-dir]
+
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { serve } from './serve.mjs';
+import { fixtureDir } from '../helpers.mjs';
+import { writeRoomVideo, ROOM_POSE } from './roomvideo.mjs';
+
+const require = createRequire(import.meta.url);
+let playwright;
+try { playwright = require('playwright'); } catch (_) { playwright = require('/opt/node-tools/node_modules/playwright'); }
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const appRoot = path.resolve(here, '../..');
+const shots = process.argv[2] || null;
+if (shots) fs.mkdirSync(shots, { recursive: true });
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fnf-cam-'));
+const video = writeRoomVideo(path.join(tmp, 'room.y4m'));
+
+const PHONE = {
+  viewport: { width: 390, height: 844 },
+  deviceScaleFactor: 1,
+  isMobile: true,
+  hasTouch: true,
+  reducedMotion: 'reduce',
+  userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+};
+const DEG = Math.PI / 180;
+// phone held upright, tilted forward (beta), turned left by yaw: as the sensor's quaternion
+// (device -> earth, earth z up) = Rz(yaw) * Rx(beta)
+function phoneQuat(beta, yaw = 0) {
+  const a = [0, 0, Math.sin((yaw * DEG) / 2), Math.cos((yaw * DEG) / 2)];
+  const b = [Math.sin((beta * DEG) / 2), 0, 0, Math.cos((beta * DEG) / 2)];
+  return {
+    x: a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    y: a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    z: a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    w: a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  };
+}
+const TILT = 90 + ROOM_POSE.pitch; // 55 degrees forward = looking 35 degrees down
+
+const { server, url } = await serve(appRoot);
+const browser = await playwright.chromium.launch({
+  args: ['--autoplay-policy=no-user-gesture-required', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+    '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-video-capture=${video}`],
+});
+const errors = [];
+const watch = (page) => {
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+};
+const frames = (page, n = 2) => page.evaluate((k) => new Promise((r) => { const step = () => (k-- <= 0 ? r() : requestAnimationFrame(step)); step(); }), n);
+
+async function openSong(page, name = 'Rap Test') {
+  await page.goto(url);
+  await page.waitForSelector('#connect:not([hidden])');
+  await page.setInputFiles('#inp-zip', path.join(fixtureDir(), 'FNF.zip'));
+  await page.waitForSelector('#library:not([hidden]) .song');
+  await page.locator('.song', { hasText: name }).click();
+  await page.waitForSelector('.castcard select');
+}
+
+const state = (page) => page.evaluate(() => {
+  const { world, show } = window.fnfAR;
+  const cam = world.camera;
+  const v = document.getElementById('cam-video');
+  return {
+    kind: show.ar?.kind, state: show.ar?.state, motion: show.ar?.motion.state, source: show.ar?.motion.source,
+    video: v ? [v.videoWidth, v.videoHeight, getComputedStyle(v).display] : null,
+    fov: cam.fov, camPos: cam.position.toArray(),
+    root: world.cast.root.position.toArray(), rootVisible: world.cast.root.visible,
+    reticle: show.ar?.reticle.visible, started: show.started, playing: !!world.battle?.audio.playing,
+    light: world.lighting.info().source, grain: !!world.passthrough,
+    body: [...document.body.classList], fit: show.ar?.fitDistance(), scale: world.cast.scale,
+  };
+});
+
+try {
+  // ------------------------------------------------------------ gyroscope (sensor) run
+  const ctx = await browser.newContext(PHONE);
+  await ctx.grantPermissions(['camera', 'accelerometer', 'gyroscope']);
+  const page = await ctx.newPage();
+  watch(page);
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send('Emulation.setSensorOverrideEnabled', { enabled: true, type: 'relative-orientation' });
+  const tilt = (beta, yaw = 0) => cdp.send('Emulation.setSensorOverrideReadings', { type: 'relative-orientation', reading: { quaternion: phoneQuat(beta, yaw) } });
+  await tilt(TILT);
+
+  await openSong(page);
+  // no WebXR AR in this browser: Camera is the default, the reason is shown
+  await page.waitForFunction(() => /Camera mode/.test(document.querySelector('#ar-status')?.textContent || ''));
+  assert.equal(await page.locator('.modes button', { hasText: /^Camera/ }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('.modes button', { hasText: 'Full AR' }).isDisabled(), true);
+  assert.match(await page.locator('#details').textContent(), /No full AR here: Chrome can't start AR on this phone/);
+  if (shots) {
+    await page.waitForTimeout(500); // the song sheet slides in
+    await page.locator('.modes').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(shots, 'camera-0-home.png') });
+  }
+
+  // 1. PLAY: the camera opens, the view follows the phone, the floor is under the reticle
+  await page.locator('.btn.play').click();
+  await page.waitForFunction(() => window.fnfAR.show.ar?.state === 'placing' && window.fnfAR.show.battle && window.fnfAR.world.cast.slots.length === 3, null, { timeout: 30000 });
+  await page.waitForSelector('#placebar:not([hidden])');
+  const s1 = await state(page);
+  assert.equal(s1.kind, 'camera');
+  assert.deepEqual(s1.video, [ROOM_POSE.width, ROOM_POSE.height_px, 'block'], 'the camera picture fills the screen');
+  assert.ok(s1.body.includes('in-camera'));
+  assert.equal(s1.motion, 'tracking');
+  assert.equal(s1.source, 'sensor');
+  // portrait video on a portrait screen: the whole height is visible -> the camera's 64 degrees
+  assert.ok(Math.abs(s1.fov - ROOM_POSE.fovLong) < 0.01, `fov ${s1.fov}`);
+  assert.deepEqual(s1.camPos, [0, 1.4, 0]);
+  assert.equal(s1.reticle, true);
+  assert.equal(s1.rootVisible, true);
+  assert.equal(s1.started, false, 'the song waits until the characters are placed');
+  // looking 35 degrees down from 1.4 m: the floor point in the middle of the screen is 2 m
+  // ahead - where the picture's floor is (the picture was taken from that pose)
+  const floorAhead = ROOM_POSE.height / Math.tan(-ROOM_POSE.pitch * DEG);
+  assert.ok(Math.abs(s1.root[1]) < 1e-6 && Math.abs(s1.root[0]) < 0.02 && Math.abs(s1.root[2] + floorAhead) < 0.03, `on the floor ahead (${s1.root})`);
+  // a portrait picture is narrow: the line-up is wider than it at 2 m (hint: hold it sideways)
+  assert.ok(s1.fit > floorAhead, `fit distance ${s1.fit}`);
+  assert.equal(await page.locator('#hud-size').textContent(), 'Floor · standing');
+  if (shots) await page.screenshot({ path: path.join(shots, 'camera-1-placing.png') });
+
+  // 2. tap the screen to place: the song starts
+  await page.locator('#touch-layer').click({ position: { x: 195, y: 600 } });
+  await page.waitForFunction(() => window.fnfAR.show.ar.state === 'placed' && window.fnfAR.show.started, null, { timeout: 10000 });
+  const poseAt = (ms) => page.waitForFunction((t) => window.fnfAR.world.songTime() >= t, ms, { timeout: 20000 }).then(() => page.evaluate(() => {
+    const w = window.fnfAR.world;
+    return Object.fromEntries(w.cast.slots.map((s) => [s.id, s.active.actor.lastKey.split('|')[0]]));
+  }));
+  assert.equal((await poseAt(60)).opponent, 'singLEFT');
+
+  // 3. the light comes from the picture: the window is ahead and to the left
+  await page.waitForFunction(() => window.fnfAR.world.lighting.source === 'camera', null, { timeout: 10000 });
+  const light = await page.evaluate(() => {
+    const L = window.fnfAR.world.lighting;
+    return { dir: L.tgt.dir.toArray(), sun: L.tgt.sunI, shadow: L.shadowOpacity, grain: window.fnfAR.world.passthrough };
+  });
+  assert.ok(light.dir[0] < -0.05 && light.dir[2] < -0.3 && light.dir[1] > 0.3, `light from the window (${light.dir})`);
+  assert.equal(light.grain, true, 'camera grain on the sprites');
+  assert.match(await page.locator('.toast').last().textContent(), /Hold it sideways to see everyone/);
+  await page.waitForTimeout(1500); // let the light settle
+  if (shots) await page.screenshot({ path: path.join(shots, 'camera-2-battle.png') });
+
+  // 4. turning the phone left: the characters stay where they are in the room,
+  // so they move right on the screen
+  const before = await page.evaluate(() => window.fnfAR.world.cast.root.position.toArray());
+  await tilt(TILT, 25);
+  await page.waitForFunction(() => {
+    const w = window.fnfAR.world;
+    return w.camera.getWorldDirection(new w.camera.position.constructor()).x < -0.3;
+  }, null, { timeout: 5000 });
+  const turned = await page.evaluate(() => {
+    const w = window.fnfAR.world;
+    const p = w.cast.root.position.clone();
+    const ndc = p.clone().project(w.camera);
+    return { root: p.toArray(), x: ndc.x };
+  });
+  assert.deepEqual(turned.root, before, 'characters stay put');
+  assert.ok(turned.x > 0.5, `seen further right after turning left (${turned.x})`);
+  await tilt(TILT);
+  await frames(page, 4);
+
+  // 5. pause / resume
+  await page.locator('#hud-play').click();
+  assert.equal(await page.evaluate(() => window.fnfAR.world.battle.audio.playing), false);
+  await page.locator('#hud-play').click();
+  assert.equal(await page.evaluate(() => window.fnfAR.world.battle.audio.playing), true);
+
+  // 6. move them: sitting (phone lower), then over a table (tabletop size, close by)
+  await page.locator('#hud-move').click();
+  await page.waitForFunction(() => window.fnfAR.show.ar.state === 'placing');
+  await page.locator('#hud-size').click();
+  assert.equal(await page.locator('#hud-size').textContent(), 'Floor · sitting');
+  await frames(page, 4);
+  const sit = await state(page);
+  assert.equal(sit.camPos[1], 1.0);
+  assert.equal(sit.scale, 1);
+  await page.locator('#hud-size').click();
+  assert.equal(await page.locator('#hud-size').textContent(), 'On a table');
+  await frames(page, 4);
+  const table = await state(page);
+  assert.equal(table.camPos[1], 0.4);
+  assert.ok(table.scale < 0.3, `tabletop size (${table.scale})`);
+  assert.ok(Math.abs(table.root[2] + 0.4 / Math.tan(35 * DEG)) < 0.03, `close, on the table (${table.root})`);
+  if (shots) await page.screenshot({ path: path.join(shots, 'camera-3-table.png') });
+  await page.locator('#hud-place').click();
+  await page.waitForFunction(() => window.fnfAR.show.ar.state === 'placed');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('fnf-ar-settings')).cameraPreset), 'table');
+
+  // 7. the light panel has the camera settings
+  await page.locator('#hud-light').click();
+  await page.waitForSelector('#panel:not([hidden]) h4:text("Camera")');
+  assert.match(await page.locator('#panel').textContent(), /TurningGyroscope/);
+  const height = page.locator('#panel input[aria-label="Phone height"]');
+  await height.evaluate((el) => { el.value = '1.25'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+  await frames(page, 2);
+  assert.equal(await page.evaluate(() => window.fnfAR.world.camera.position.y), 1.25);
+  assert.equal(await page.evaluate(() => window.fnfAR.world.cast.scale), 1, 'that high it is the floor again: life size');
+  const angle = page.locator('#panel input[aria-label="Camera angle"]');
+  await angle.evaluate((el) => { el.value = '70'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+  await frames(page, 2);
+  assert.ok(Math.abs(await page.evaluate(() => window.fnfAR.world.camera.fov) - 70) < 0.01);
+  if (shots) await page.screenshot({ path: path.join(shots, 'camera-4-panel.png') });
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('fnf-ar-settings')));
+  assert.equal(saved.cameraHeight, 1.25);
+  assert.equal(saved.cameraFov, 70);
+  await angle.evaluate((el) => { el.value = '64'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+  await page.locator('#hud-light').click();
+
+  // 8. exit: the camera is closed and the 3D camera is back to normal
+  await page.locator('#hud-exit').click();
+  await page.waitForSelector('#home:not([hidden]) .song');
+  const end = await page.evaluate(() => {
+    const w = window.fnfAR.world;
+    return { video: !!document.getElementById('cam-video'), fov: w.camera.fov, passthrough: w.passthrough, body: [...document.body.classList], light: w.lighting.source, reticles: w.scene.children.filter((c) => c.type === 'Group' && !c.matrixAutoUpdate).length };
+  });
+  assert.deepEqual(end, { video: false, fov: 55, passthrough: false, body: [], light: 'room', reticles: 0 });
+  await ctx.close();
+
+  // ------------------------------------------------------------ deviceorientation run
+  // a browser without the sensor API (Safari, Firefox): the deviceorientation event
+  const ctx2 = await browser.newContext(PHONE);
+  await ctx2.grantPermissions(['camera', 'accelerometer', 'gyroscope']);
+  await ctx2.addInitScript(() => { delete window.RelativeOrientationSensor; });
+  const page2 = await ctx2.newPage();
+  watch(page2);
+  const cdp2 = await ctx2.newCDPSession(page2);
+  await cdp2.send('DeviceOrientation.setDeviceOrientationOverride', { alpha: 0, beta: TILT, gamma: 0 });
+  await openSong(page2);
+  await page2.locator('.btn.play').click();
+  await page2.waitForFunction(() => window.fnfAR.show.ar?.state === 'placing' && window.fnfAR.world.cast.slots.length === 3, null, { timeout: 30000 });
+  const e1 = await state(page2);
+  assert.equal(e1.source, 'events');
+  assert.equal(e1.motion, 'tracking');
+  assert.ok(Math.abs(e1.root[2] + floorAhead) < 0.03 && Math.abs(e1.root[0]) < 0.02, `same floor point (${e1.root})`);
+  // turning left with the event too
+  await cdp2.send('DeviceOrientation.setDeviceOrientationOverride', { alpha: 30, beta: TILT, gamma: 0 });
+  await page2.waitForFunction(() => window.fnfAR.world.cast.root.position.x < -0.5, null, { timeout: 5000 });
+  await page2.locator('#hud-exit').click();
+  await page2.waitForSelector('#home:not([hidden]) .song');
+  await ctx2.close();
+
+  // ------------------------------------------------------------ motion refused, then camera refused
+  const ctx3 = await browser.newContext(PHONE);
+  await ctx3.grantPermissions(['camera']); // no motion sensor permission: the prompt says no
+  const page3 = await ctx3.newPage();
+  watch(page3);
+  await openSong(page3);
+  await page3.locator('.btn.play').click();
+  await page3.waitForFunction(() => window.fnfAR.show.ar?.motion.state === 'denied', null, { timeout: 10000 });
+  await page3.waitForSelector('.toast.err:text("Motion access was not allowed")');
+  // the camera still works, with a fixed view looking down at the floor
+  await page3.waitForFunction(() => window.fnfAR.show.ar?.state === 'placing' && window.fnfAR.world.cast.slots.length === 3, null, { timeout: 30000 });
+  const fixed = await state(page3);
+  assert.ok(fixed.root[2] < -1.5 && fixed.root[2] > -2.5, `fixed view still finds the floor (${fixed.root})`);
+  await page3.locator('#hud-exit').click();
+  await page3.waitForSelector('#home:not([hidden]) .song');
+
+  await page3.evaluate(() => { navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError')); });
+  await page3.locator('.btn.play').click(); // the song's sheet is still open
+  await page3.waitForSelector('.hl-error:not([hidden])');
+  assert.match(await page3.locator('#hud-loading').textContent(), /The camera could not start.*Camera access was not allowed/s);
+  if (shots) await page3.screenshot({ path: path.join(shots, 'camera-5-refused.png') });
+  await page3.locator('#hud-loading button', { hasText: 'Use 3D view' }).click();
+  await page3.waitForFunction(() => window.fnfAR.show.preview?.active && window.fnfAR.show.started, null, { timeout: 30000 });
+  const pv = await page3.evaluate(() => ({ body: [...document.body.classList], video: !!document.getElementById('cam-video'), fov: window.fnfAR.world.camera.fov }));
+  assert.deepEqual(pv, { body: ['in-view'], video: false, fov: 55 });
+  await page3.locator('#hud-exit').click();
+  await ctx3.close();
+
+  const real = errors.filter((e) => !/favicon|service worker|serviceWorker/i.test(e));
+  assert.deepEqual(real, [], 'no errors in the page');
+  console.log('camera e2e: all checks passed');
+} finally {
+  await browser.close();
+  server.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+}

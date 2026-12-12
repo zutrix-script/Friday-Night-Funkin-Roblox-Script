@@ -4,6 +4,7 @@
 import { parseSparrow, parsePacker, parseJsonAtlas } from './atlas.js';
 import { buildClips, guessAnimations } from './animations.js';
 import { decodeImage, analyzeFeet } from './images.js';
+import { loadAnimateCharacter } from './animate.js';
 import { LoadError } from '../mods/model.js';
 import { joinPath } from '../util/paths.js';
 
@@ -20,7 +21,7 @@ import { joinPath } from '../util/paths.js';
 /**
  * @param {import('../mods/model.js').ModInfo} mod
  * @param {object} def CharacterDef
- * @param {{maxTextureSize:number}} opts
+ * @param {{maxTextureSize:number, bakeBudget?:number, allLabels?:boolean}} opts
  * @returns {Promise<CharacterAssets>}
  */
 export async function loadCharacterAssets(mod, def, opts) {
@@ -28,16 +29,17 @@ export async function loadCharacterAssets(mod, def, opts) {
   const warnings = [];
   const frames = [];
   const images = [];
+
+  // Adobe Animate texture atlas: a folder with Animation.json + spritemaps
+  const animDir = findAnimateDir(mod, def);
+  if (animDir) return loadAnimateAssets(mod, def, animDir, opts);
   if (def.renderType === 'animate') {
-    throw new LoadError(`Character "${def.name}" uses an Adobe Animate texture atlas, which this app can't draw yet.`, 'Pick a different character for this role in the character menu.', def.sourcePath);
+    throw new LoadError(`The Adobe Animate atlas of "${def.name}" is missing.`, `Expected a folder ${def.imagePaths[0]}/ with Animation.json and spritemap files (from ${def.sourcePath}).`, def.imagePaths[0]);
   }
+
   for (let t = 0; t < def.imagePaths.length; t++) {
     const base = def.imagePaths[t];
     const png = r.fileExt(base, ['png', 'webp', 'jpg', 'jpeg']);
-    const animDir = r.dir(base);
-    if (!png && animDir && mod.vfs.exists(joinPath(animDir, 'Animation.json'))) {
-      throw new LoadError(`Character "${def.name}" uses an Adobe Animate texture atlas, which this app can't draw yet.`, 'Pick a different character for this role in the character menu.', animDir);
-    }
     if (!png) {
       if (t === 0) throw new LoadError(`Sprite sheet for "${def.name}" is missing.`, `Expected ${base}.png (from ${def.sourcePath}).`, base);
       warnings.push(`Extra sprite sheet ${base}.png is missing.`);
@@ -75,6 +77,46 @@ export async function loadCharacterAssets(mod, def, opts) {
     if (!def.fromSheet) warnings.push(`No character file for "${def.name}"; animations were matched by name.`);
   }
   const { clips, missing } = buildClips(def, frames);
+  return finish(def, frames, images, clips, missing, warnings);
+}
+
+/** The Animate atlas folder of a character, if it has one. */
+function findAnimateDir(mod, def) {
+  const base = def.imagePaths[0];
+  if (!base) return null;
+  const dir = mod.resolver.dir(base);
+  if (!dir || !mod.vfs.exists(joinPath(dir, 'Animation.json'))) return null;
+  // Psych checks for the atlas first; elsewhere a sheet next to it wins
+  // unless the character file asks for the atlas
+  if (def.renderType === 'animate' || def.engine === 'psych') return dir;
+  return mod.resolver.fileExt(base, ['png', 'webp', 'jpg', 'jpeg']) ? null : dir;
+}
+
+async function loadAnimateAssets(mod, def, dir, opts) {
+  const hadAnims = !def.autoMap && def.animations.length > 0;
+  let res;
+  try {
+    res = await loadAnimateCharacter(mod.vfs, def, dir, { maxTextureSize: opts.maxTextureSize, budget: opts.bakeBudget, allLabels: opts.allLabels });
+  } catch (err) {
+    throw new LoadError(`Could not read the Adobe Animate atlas of "${def.name}".`, err.message || String(err), dir);
+  }
+  const warnings = [...res.warnings];
+  if (def.imagePaths.length > 1) warnings.push(`"${def.name}" lists more than one atlas; only ${def.imagePaths[0]} was used.`);
+  if (!hadAnims) {
+    def.autoMap = true;
+    if (!def.fromSheet) warnings.push(`No character file for "${def.name}"; animations were matched by frame label.`);
+  }
+  // frames already sit where the atlas places them: no automatic alignment
+  def.aligned = true;
+  def.atlasInfo = { labels: res.labels, symbols: res.symbolCount, spritemaps: res.spritemaps, scale: res.scale };
+  if (!res.frames.length) {
+    for (const img of res.images) img.bitmap.close();
+    throw new LoadError(`None of the animations of "${def.name}" were found in its Animate atlas.`, `Missing: ${res.missing.join(', ')}. Frame labels: ${res.labels.join(', ') || 'none'}.`, dir);
+  }
+  return finish(def, res.frames, res.images, res.clips, res.missing, warnings);
+}
+
+function finish(def, frames, images, clips, missing, warnings) {
   // only report animations a battle actually uses (miss poses etc. are optional)
   const core = /^(idle|danceLeft|danceRight|sing(LEFT|DOWN|UP|RIGHT))(-alt)?\b/;
   const important = missing.filter((m) => core.test(m));

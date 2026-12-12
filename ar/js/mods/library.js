@@ -263,8 +263,7 @@ export class ModLibrary extends EventTarget {
     if (!mod) throw new LoadError(`"${this.refLabel(ref)}" is from a folder that is no longer open.`, 'Open that folder again, or pick another character.');
     if (r.kind === 'char') return { mod, def: await this.resolveCharacter(mod, r.value) };
     const sheet = this.sheets(mod).find((x) => x.rel.toLowerCase() === r.value.toLowerCase());
-    if (!sheet) throw new LoadError(`Sprite sheet images/${r.value}.png was not found in "${mod.name}".`);
-    if (sheet.format === 'animate') throw new LoadError(`"${sheet.name}" is an Adobe Animate texture atlas, which this app can't draw yet.`, 'Pick a different character for this role.', sheet.atlas);
+    if (!sheet) throw new LoadError(`Sprite sheet images/${r.value} was not found in "${mod.name}".`);
     return { mod, def: sheetCharacter(mod, sheet.rel) };
   }
 

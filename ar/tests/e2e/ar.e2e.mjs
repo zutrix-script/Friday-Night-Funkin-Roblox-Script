@@ -82,7 +82,7 @@ try {
   await page.waitForSelector('.castcard select');
 
   // AR is the default mode when the device supports it
-  assert.equal(await page.locator('.modes button', { hasText: 'AR camera' }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('.modes button', { hasText: 'Full AR' }).getAttribute('aria-pressed'), 'true');
   await page.locator('.btn.play').click();
 
   // 1. the session starts and the floor is found: live preview on the reticle

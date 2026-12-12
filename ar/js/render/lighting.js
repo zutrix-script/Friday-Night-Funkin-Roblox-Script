@@ -220,18 +220,22 @@ export class LightingRig {
   }
 
   /**
-   * Fallback estimate from the average camera color (when the browser gives
-   * camera pixels but no light estimation).
+   * Estimate from the camera picture (camera mode, see xr/camlight.js).
+   * @param {{sh:ArrayLike<number>, dir:number[], color:number[], intensity:number}} est
    */
-  setFromCameraAverage(r, g, b) {
-    if (this.manual.enabled || this.source === 'xr') return;
-    const c = new THREE.Color(r, g, b);
-    const l = Math.max(lum(c), 1e-3);
-    const tint = c.clone().multiplyScalar(1 / Math.max(c.r, c.g, c.b, 1e-3));
-    gradientSH(this.tgt.sh, tint, 0.5 + l * 0.6, 0.25 + l * 0.2);
-    this.tgt.sun.copy(tint);
-    this.tgt.sunI = 0.8 + l * 1.5;
-    this.source = 'camera';
+  setFromEstimate(est) {
+    if (this.manual.enabled || this.source === 'xr' || !est) return;
+    this.tgt.sh.fromArray(est.sh);
+    this.tgt.dir.set(est.dir[0], est.dir[1], est.dir[2]).normalize();
+    this.tgt.sun.setRGB(est.color[0], est.color[1], est.color[2]);
+    this.tgt.sunI = est.intensity;
+    if (this.source !== 'camera') { this.source = 'camera'; this.notify(); }
+    this.lastEstimate = performance.now();
+  }
+
+  /** Back to the default light after camera mode. */
+  stopCamera() {
+    if (this.source === 'camera') { this.source = 'room'; this.setRoomDefault(); this.notify(); }
   }
 
   // ------------------------------------------------------------------ per frame

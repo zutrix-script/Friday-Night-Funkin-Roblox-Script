@@ -4,7 +4,8 @@
 
 import { $, h, clear } from '../util/dom.js';
 import { ENGINE_LABEL } from '../mods/library.js';
-import { fillIcon, whenVisible, rgbColor, toast } from './common.js';
+import { fillIcon, whenVisible, rgbColor, toast, sizeControl } from './common.js';
+import { sizeKey } from '../game/sizes.js';
 import { DEFAULT_CHARACTER } from '../game/battle.js';
 import { SheetBrowser } from './sheets.js';
 import { charRef, sheetRef } from '../mods/sheets.js';
@@ -14,7 +15,8 @@ const ROLE_LABEL = { opponent: 'Opponent', player: 'Player', gf: 'Girlfriend' };
 export class HomeScreen {
   /**
    * @param {import('../mods/library.js').ModLibrary} library
-   * @param {object} hooks  { onPlay(song, opts), onPreview(song), stopPreview(), arStatus() }
+   * @param {object} hooks  { onPlay(song, opts), onPreview(song), stopPreview(), arStatus(), cameraStatus(),
+   *   viewMode(), setViewMode(mode), sizes }
    */
   constructor(library, hooks) {
     this.library = library;
@@ -24,11 +26,11 @@ export class HomeScreen {
     this.selected = null;
     this.difficulty = new Map(); // song id -> diff id
     this.choices = new Map();    // song id -> {role: name}
-    this.mode = 'ar';            // 'ar' | 'preview'
     this.rows = new Map();
     this.tab = 'songs';          // 'songs' | 'sheets'
     this.pendingPick = null;     // {ref, side, label}: put in the next song picked
     this.sheetsUI = new SheetBrowser(library, {
+      sizes: hooks.sizes,
       onUse: (ref, side, label) => this.usePick(ref, side, label),
       onRender: () => { if (this.tab === 'sheets') { this.renderChips(); this.renderList(); } },
     });
@@ -45,7 +47,7 @@ export class HomeScreen {
   }
 
   show() {
-    document.body.classList.remove('in-view', 'in-ar');
+    document.body.classList.remove('in-view', 'in-ar', 'in-camera');
     $('#home').hidden = false;
     $('#view-ui').hidden = true;
     this.render();
@@ -295,7 +297,13 @@ export class HomeScreen {
         }
         if (r.name && !listed.has(r.name)) sel.append(opt(r.name, lib.refLabel(r.name))); // picked from "Other sprite sheets"
         if (r.side === 'gf') sel.append(opt('', '— nobody —'));
-        castBox.append(h('div', { class: 'castcard' }, h('div', { class: 'role' }, ROLE_LABEL[r.side]), icon, sel));
+        const ref = r.name; // '' = nobody
+        const sizes = this.hooks.sizes;
+        const size = ref && sizes ? sizeControl({
+          value: sizes.get(sizeKey(lib, s.mod, ref)), name: lib.refLabel(ref),
+          onInput: (v) => sizes.set(sizeKey(lib, s.mod, ref), v),
+        }) : null;
+        castBox.append(h('div', { class: 'castcard' }, h('div', { class: 'role' }, ROLE_LABEL[r.side]), icon, sel, size));
       }
     }
     box.append(h('div', null, h('div', { class: 'd-label' }, 'Characters'), castBox));
@@ -310,12 +318,25 @@ export class HomeScreen {
 
     // mode + play
     const ar = this.hooks.arStatus();
-    if (!ar.ok && this.mode === 'ar') this.mode = 'preview';
-    const modes = h('div', { class: 'modes', role: 'group', 'aria-label': 'View mode' },
-      h('button', { type: 'button', 'aria-pressed': String(this.mode === 'ar'), disabled: ar.ok ? undefined : true, onclick: () => { this.mode = 'ar'; this.renderDetails(); } }, 'AR camera'),
-      h('button', { type: 'button', 'aria-pressed': String(this.mode === 'preview'), onclick: () => { this.mode = 'preview'; this.renderDetails(); } }, '3D view'));
+    const cam = this.hooks.cameraStatus();
+    const mode = this.mode;
+    const pick = (m) => { this.hooks.setViewMode(m); this.renderDetails(); };
+    const modeBtn = (m, label, sub, ok, why) => h('button', {
+      type: 'button', 'aria-pressed': String(mode === m), disabled: ok ? undefined : true, title: ok ? sub : why, onclick: () => pick(m),
+    }, label, h('span', { class: 'm-sub' }, sub));
+    const modes = h('div', { class: 'modes has-sub', role: 'group', 'aria-label': 'View mode' },
+      modeBtn('ar', 'Full AR', 'tracks your room', ar.ok, ar.reason),
+      modeBtn('camera', 'Camera', 'turns with phone', cam.ok, cam.reason),
+      modeBtn('preview', '3D view', 'no camera', true, ''));
+    const about = {
+      ar: 'The characters stand on your real floor and stay put while you walk around them.',
+      camera: 'Your camera with the characters on the floor in front of you. The view turns with your phone; walking isn\'t tracked (drag to move them).',
+      preview: 'Just the characters, no camera: drag to look around.',
+    }[mode];
     box.append(h('div', null, h('div', { class: 'd-label' }, 'Watch in'), modes,
-      !ar.ok && ar.checked ? h('div', { class: 'note warn', style: { marginTop: '6px' } }, ar.reason) : null));
+      h('div', { class: 'note', style: { marginTop: '6px' } }, about),
+      !ar.ok && ar.checked && mode !== 'preview' ? h('div', { class: 'note warn', style: { marginTop: '4px' } }, `No full AR here: ${ar.reason}`) : null,
+      !cam.ok && mode === 'preview' && cam.phone ? h('div', { class: 'note warn', style: { marginTop: '4px' } }, `No camera mode: ${cam.reason}`) : null));
 
     const previewBtn = h('button', { class: 'btn alt', type: 'button', onclick: async () => {
       if (this.hooks.isPreviewing(s)) { this.hooks.stopPreview(); this.renderDetails(); return; }
@@ -348,12 +369,25 @@ export class HomeScreen {
     const sheets = [];
     for (const m of lib.mods) {
       for (const x of lib.sheets(m)) {
-        if (!x.character || x.format === 'animate') continue;
-        sheets.push([sheetRef(x), m === song.mod ? `${x.name} (sheet)` : `${x.name} (sheet · ${m.name})`]);
+        if (!x.character) continue;
+        const kind = x.format === 'animate' ? 'atlas' : 'sheet';
+        sheets.push([sheetRef(x), m === song.mod ? `${x.name} (${kind})` : `${x.name} (${kind} · ${m.name})`]);
       }
     }
     if (sheets.length) more.push({ label: 'Sprite sheets (animations matched by name)', items: sheets });
     return { own, more };
+  }
+
+  /** The view to open: your last pick if this device can do it, else the best one it can. */
+  get mode() {
+    const ar = this.hooks.arStatus();
+    const cam = this.hooks.cameraStatus();
+    const ok = { ar: ar.ok, camera: cam.ok, preview: true };
+    const want = this.hooks.viewMode();
+    if (want && ok[want]) return want;
+    if (ar.ok) return 'ar';
+    if (cam.ok && cam.phone) return 'camera';
+    return 'preview';
   }
 
   play() {

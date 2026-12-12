@@ -11,11 +11,11 @@
 // Daddy Dearest ~2 m tall).
 
 import * as THREE from 'three';
-import { Rig, autoAlignOffsets } from '../assets/animations.js';
+import { Rig, autoAlignOffsets, PIXELS_PER_METER } from '../assets/animations.js';
 import { frameCorners } from '../assets/atlas.js';
 import { createSpriteMaterial, createCasterMaterial, createContactShadowMaterial } from './materials.js';
 
-export const PIXELS_PER_METER = 340;
+export { PIXELS_PER_METER };
 
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -38,12 +38,12 @@ export class Actor {
     this.name = o.assets.def.name;
     this.facing = o.facing;
     let clips = o.assets.clips;
-    if (o.assets.def.autoMap) {
+    if (o.assets.def.autoMap && !o.assets.def.aligned) {
       // guessed animations: own copy of the clips with feet-aligned offsets
       clips = new Map([...clips].map(([k, c]) => [k, { ...c, offset: [...c.offset] }]));
     }
     this.rig = new Rig(o.assets.def, o.assets.frames, clips, o.flipX);
-    if (o.assets.def.autoMap) autoAlignOffsets(this.rig);
+    if (o.assets.def.autoMap && !o.assets.def.aligned) autoAlignOffsets(this.rig);
     this.images = o.assets.images;
 
     // anchor = feet in the resting pose

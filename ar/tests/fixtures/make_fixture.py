@@ -12,9 +12,12 @@ Creates OUT_DIR/FNF with:
   mods/VSlice Mod  V-Slice mod: metadata + chart, character JSON, split vocals
   mods/Codename Mod  Codename mod: strumLines chart, XML character
   mods/Char Pack  no songs, only sprite sheets: a Sparrow sheet, a packer
-                 (.txt) sheet and an Adobe Animate atlas folder
-Test Mod also has a sheet with no character file ("sheetguy") and a
-non-character sheet (images/noteSplashes).
+                 (.txt) sheet and an Adobe Animate atlas folder (frame labels,
+                 optimized keys)
+Test Mod also has a sheet with no character file ("sheetguy"), a
+non-character sheet (images/noteSplashes) and a Psych character drawn from an
+Animate atlas by symbol name ("atlasdude"). VSlice Mod has an Animate atlas
+character with full key names ("vatlas").
 and OUT_DIR/FNF.zip with the same content.
 
 Needs Pillow and ffmpeg. The art is simple coloured figures, drawn per pose so
@@ -158,6 +161,197 @@ def icon(path, color):
         d.ellipse([ox + 50, 55, ox + 68, 75], fill=(0, 0, 0, 255))
         d.ellipse([ox + 85, 55, ox + 103, 75], fill=(0, 0, 0, 255))
     im.save(path)
+
+# ------------------------------------------------------------------ Adobe Animate texture atlases
+
+def m3d(a=1, b=0, c=0, d=1, tx=0, ty=0):
+    """Animate's Matrix3D as the 16-number list of the optimized format."""
+    return [round(a, 5), round(b, 5), 0, 0, round(c, 5), round(d, 5), 0, 0, 0, 0, 1, 0, round(tx, 3), round(ty, 3), 0, 1]
+
+def rot(theta, px, py, sx, sy):
+    """Rotate a piece by theta (clockwise, y down) about its local point (px, py), placed at (sx, sy)."""
+    co, si = math.cos(theta), math.sin(theta)
+    return m3d(co, si, -si, co, sx - (co * px - si * py), sy - (si * px + co * py))
+
+def atlas_pieces(body, accent):
+    """Body parts of an Animate-style character, each its own sprite."""
+    out = {}
+    def piece(name, w, h):
+        im = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+        out[name] = im
+        return ImageDraw.Draw(im)
+    d = piece('torso', 104, 140)
+    d.rounded_rectangle([2, 2, 101, 137], 26, fill=body, outline=(0, 0, 0, 255), width=5)
+    d = piece('head', 124, 124)
+    d.ellipse([4, 8, 119, 121], fill=(255, 220, 180, 255), outline=(0, 0, 0, 255), width=5)
+    d.chord([6, 2, 117, 74], 180, 360, fill=accent, outline=(0, 0, 0, 255), width=5)
+    for ex in (62, 90):
+        d.ellipse([ex - 9, 50, ex + 9, 74], fill=(255, 255, 255, 255), outline=(0, 0, 0, 255), width=3)
+        d.ellipse([ex - 2, 58, ex + 6, 68], fill=(0, 0, 0, 255))
+    d = piece('arm', 32, 112)
+    d.line([(16, 8), (16, 90)], fill=(0, 0, 0, 255), width=24)
+    d.line([(16, 8), (16, 90)], fill=body, width=16)
+    d.ellipse([2, 82, 30, 110], fill=(255, 220, 180, 255), outline=(0, 0, 0, 255), width=4)
+    d = piece('leg', 30, 96)
+    d.rounded_rectangle([1, 1, 28, 94], 8, fill=(40, 40, 70, 255), outline=(0, 0, 0, 255), width=4)
+    d = piece('shoe', 48, 26)
+    d.rounded_rectangle([1, 1, 46, 24], 10, fill=(240, 240, 240, 255), outline=(0, 0, 0, 255), width=4)
+    d = piece('mouth', 26, 18)
+    d.ellipse([1, 1, 24, 16], fill=(120, 20, 40, 255), outline=(0, 0, 0, 255), width=3)
+    return out
+
+def write_spritemap(folder, pieces, rotate=('arm',)):
+    """spritemap1.png + .json with numbered sprites like Animate writes; `rotate` pieces are stored turned 90° clockwise."""
+    x, H, sprites, names, placed = 0, 0, [], {}, []
+    for i, (key, im) in enumerate(pieces.items()):
+        st = im.transpose(Image.Transpose.ROTATE_270) if key in rotate else im
+        placed.append((st, x))
+        names[key] = str(i)
+        sprites.append({'SPRITE': {'name': str(i), 'x': x, 'y': 0, 'w': st.size[0], 'h': st.size[1], 'rotated': key in rotate}})
+        x += st.size[0] + 2
+        H = max(H, st.size[1])
+    sheet = Image.new('RGBA', (x, H), (0, 0, 0, 0))
+    for st, sx in placed:
+        sheet.paste(st, (sx, 0))
+    sheet.save(os.path.join(folder, 'spritemap1.png'), optimize=True)
+    with open(os.path.join(folder, 'spritemap1.json'), 'w', encoding='utf-8-sig') as f:  # Animate writes a BOM
+        json.dump({'ATLAS': {'SPRITES': sprites}, 'meta': {'app': 'Adobe Animate', 'version': '23.0', 'image': 'spritemap1.png', 'format': 'RGBA8888', 'size': {'w': x, 'h': H}, 'resolution': '1'}}, f)
+    return names
+
+def asi(sprite, m):
+    return {'ASI': {'N': sprite, 'M3D': m}}
+
+def si(sym, m, ff=0, lp='LP', c=None):
+    d = {'SN': sym, 'IN': '', 'ST': 'G', 'FF': ff, 'LP': lp, 'TRP': {'x': 0, 'y': 0}, 'M3D': m}
+    if c:
+        d['C'] = c
+    return {'SI': d}
+
+def kf(i, du, els, label=None):
+    d = {'I': i, 'DU': du, 'E': els}
+    if label:
+        d['N'] = label
+    return d
+
+ATLAS_SEGMENTS = [  # label, pose, frames, frames per keyframe
+    ('idle', 'idle', 6, 1), ('singLEFT', 'left', 4, 2), ('singDOWN', 'down', 4, 2), ('singUP', 'up', 4, 2),
+    ('singRIGHT', 'right', 4, 2), ('singLEFTmiss', 'miss', 2, 1), ('hey', 'hey', 3, 3)]
+
+def atlas_pose(N, pose, k):
+    """Elements of the head, arms and body layers for one keyframe."""
+    cx = 130
+    bob = round(math.sin(k / 3 * math.pi) * 6) if pose == 'idle' else 16 if pose == 'down' else 0
+    top = 140 + bob
+    la, ra = {'idle': (0.3, -0.3), 'left': (1.5, -0.3), 'right': (0.3, -1.5), 'up': (2.8, -0.3),
+              'down': (0.15, -0.15), 'hey': (2.5, -2.5), 'miss': (0.6, -0.6)}[pose]
+    la += 0.05 * k
+    head = [asi(N['head'], m3d(tx=cx - 62, ty=26 + bob))]
+    if pose in ('left', 'right', 'up', 'down', 'hey'):
+        head.append(asi(N['mouth'], m3d(tx=cx + 4, ty=26 + bob + 88)))
+    if pose == 'hey':  # a see-through ghost head (alpha color effect)
+        head.append(si('ghost', m3d(tx=cx - 40, ty=-6), c={'M': 'CA', 'AM': 0.4}))
+    arm_fx = {'M': 'CBRT', 'BRT': -0.3} if pose == 'miss' else None
+    arms = [si('arm', rot(la, 16, 6, cx - 46, top + 26), c=arm_fx), si('arm', rot(ra, 16, 6, cx + 46, top + 26), c=arm_fx)]
+    body_fx = {'M': 'T', 'TC': '#6040c0', 'TM': 0.6} if pose == 'miss' else None
+    if pose == 'idle':
+        body = [si('body', m3d(tx=cx - 52, ty=top), ff=k, lp='LP')]  # legs step with the beat
+    elif pose == 'hey':
+        body = [si('body', m3d(tx=cx - 52, ty=top), ff=0, lp='PO', c=body_fx)]
+    else:
+        body = [si('body', m3d(tx=cx - 52, ty=top), ff=0, lp='SF', c=body_fx)]
+    return head, arms, body
+
+def atlas_symbols(N):
+    """Shared symbols: an arm, two stepping legs, the body (torso + legs) and a ghost head."""
+    legs0 = [asi(N['leg'], m3d(tx=10)), asi(N['leg'], m3d(tx=70)), asi(N['shoe'], m3d(tx=0, ty=86)), asi(N['shoe'], m3d(tx=62, ty=86))]
+    legs1 = [asi(N['leg'], m3d(tx=10)), asi(N['leg'], m3d(tx=70)), asi(N['shoe'], m3d(tx=0, ty=80)), asi(N['shoe'], m3d(tx=62, ty=86))]
+    return [
+        {'SN': 'arm', 'TL': {'L': [{'LN': 'Layer_1', 'FR': [kf(0, 1, [asi(N['arm'], m3d())])]}]}},
+        {'SN': 'legs', 'TL': {'L': [{'LN': 'Layer_1', 'FR': [kf(0, 1, legs0), kf(1, 1, legs1)]}]}},
+        {'SN': 'body', 'TL': {'L': [
+            {'LN': 'torso', 'FR': [kf(0, 2, [asi(N['torso'], m3d())])]},
+            {'LN': 'legs', 'FR': [kf(0, 2, [si('legs', m3d(tx=-3, ty=110), ff=0, lp='LP')])]},
+            {'LN': 'mask', 'LT': 'Clp', 'FR': [kf(0, 2, [asi(N['shoe'], m3d(a=8, d=8, tx=-200, ty=-200))])]},  # mask layers are not drawn
+        ]}},
+        {'SN': 'ghost', 'TL': {'L': [{'LN': 'Layer_1', 'FR': [kf(0, 1, [asi(N['head'], m3d(a=0.7, d=0.7))])]}]}},
+    ]
+
+def build_animate_labels(folder, name, body, accent):
+    """V-Slice style: one main timeline with a frame label per animation."""
+    os.makedirs(folder, exist_ok=True)
+    N = write_spritemap(folder, atlas_pieces(body, accent))
+    labels, head_l, arms_l, body_l = [], [], [], []
+    i = 0
+    for label, pose, n, hold in ATLAS_SEGMENTS:
+        labels.append(kf(i, n, [], label))
+        for j in range(0, n, hold):
+            head, arms, bod = atlas_pose(N, pose, j)
+            du = min(hold, n - j)
+            head_l.append(kf(i + j, du, head))
+            arms_l.append(kf(i + j, du, arms))
+            body_l.append(kf(i + j, du, bod))
+        i += n
+    anim = {
+        'AN': {'N': name, 'SN': name, 'TL': {'L': [
+            {'LN': 'labels', 'FR': labels}, {'LN': 'head', 'FR': head_l}, {'LN': 'arms', 'FR': arms_l}, {'LN': 'body', 'FR': body_l}]}},
+        'SD': {'S': atlas_symbols(N)},
+        'MD': {'FRT': 24},
+    }
+    return anim
+
+def build_animate_symbols(folder, name, body, accent, prefix):
+    """Psych style: one symbol per animation (found by symbol name), no labels."""
+    os.makedirs(folder, exist_ok=True)
+    N = write_spritemap(folder, atlas_pieces(body, accent))
+    syms = atlas_symbols(N)
+    for label, pose, n, hold in ATLAS_SEGMENTS:
+        if pose == 'miss':
+            continue
+        layers = {'head': [], 'arms': [], 'body': []}
+        for j in range(0, n, hold):
+            head, arms, bod = atlas_pose(N, pose, j)
+            du = min(hold, n - j)
+            layers['head'].append(kf(j, du, head))
+            layers['arms'].append(kf(j, du, arms))
+            layers['body'].append(kf(j, du, bod))
+        syms.append({'SN': f'{prefix} {pose}', 'TL': {'L': [{'LN': k, 'FR': v} for k, v in layers.items()]}})
+    main = {'L': [{'LN': 'Layer_1', 'FR': [kf(0, 6, [si(f'{prefix} idle', m3d(), ff=0, lp='LP')])]}]}
+    return {'AN': {'N': name, 'SN': name, 'TL': main}, 'SD': {'S': syms}, 'MD': {'FRT': 24}}
+
+FULL_KEYS = {'AN': 'ANIMATION', 'N': 'name', 'SN': 'SYMBOL_name', 'TL': 'TIMELINE', 'L': 'LAYERS', 'LN': 'Layer_name',
+             'LT': 'Layer_type', 'FR': 'Frames', 'I': 'index', 'DU': 'duration', 'E': 'elements', 'SI': 'SYMBOL_Instance',
+             'ASI': 'ATLAS_SPRITE_instance', 'IN': 'Instance_Name', 'ST': 'symbolType', 'FF': 'firstFrame', 'LP': 'loop',
+             'TRP': 'transformationPoint', 'M3D': 'Matrix3D', 'C': 'color', 'SD': 'SYMBOL_DICTIONARY', 'S': 'Symbols',
+             'MD': 'metadata', 'FRT': 'framerate'}
+
+def to_full_keys(o, key=None):
+    """Optimized Animation.json -> the flavour with full key names."""
+    if isinstance(o, list):
+        if key == 'M3D':
+            return {f'm{r}{c}': v for (r, c), v in zip([(r, c) for r in range(4) for c in range(4)], o)}
+        return [to_full_keys(v) for v in o]
+    if isinstance(o, dict):
+        if key == 'C':
+            names = {'M': 'mode', 'TC': 'tintColor', 'TM': 'tintMultiplier', 'AM': 'alphaMultiplier', 'BRT': 'brightness'}
+            modes = {'T': 'Tint', 'CA': 'Alpha', 'CBRT': 'Brightness', 'AD': 'Advanced'}
+            return {names.get(k, k): modes.get(v, v) if k == 'M' else v for k, v in o.items()}
+        out = {}
+        for k, v in o.items():
+            if k == 'ST':
+                v = {'G': 'graphic', 'MC': 'movieclip', 'B': 'button'}.get(v, v)
+            elif k == 'LP':
+                v = {'LP': 'loop', 'PO': 'playonce', 'SF': 'singleframe'}.get(v, v)
+            elif k == 'LT':
+                v = {'Clp': 'Clipper'}.get(v, v)
+            else:
+                v = to_full_keys(v, k)
+            out[FULL_KEYS.get(k, k)] = v
+        return out
+    return o
+
+def write_animation(anim, folder):
+    with open(os.path.join(folder, 'Animation.json'), 'w', encoding='utf-8-sig') as f:
+        json.dump(anim, f)
 
 # ------------------------------------------------------------------ audio
 
@@ -345,6 +539,17 @@ def main():
                     {'name': 'singDOWN', 'prefix': 'vr down', 'offsets': [0, -15]},
                     {'name': 'singUP', 'prefix': 'vr up', 'offsets': [0, 10]},
                     {'name': 'singRIGHT', 'prefix': 'vr right', 'offsets': [-8, 0]}]}, *vm, 'data', 'characters', 'vrapper.json')
+    va = os.path.join(ROOT, *vm, 'images', 'characters', 'vatlas')
+    write_animation(to_full_keys(build_animate_labels(va, 'vatlas', (60, 200, 120, 255), (20, 20, 20, 255))), va)
+    write_json({'version': '1.0.0', 'name': 'V Atlas', 'renderType': 'animateatlas', 'assetPath': 'shared:characters/vatlas', 'scale': 1.0, 'singTime': 8.0, 'flipX': False,
+                'offsets': [0, 0], 'healthIcon': {'id': 'vatlas'}, 'animations': [
+                    {'name': 'idle', 'prefix': 'idle', 'frameRate': 24, 'looped': False, 'offsets': [0, 0]},
+                    {'name': 'singLEFT', 'prefix': 'singLEFT', 'offsets': [0, 0]},
+                    {'name': 'singDOWN', 'prefix': 'singDOWN', 'offsets': [0, 0]},
+                    {'name': 'singUP', 'prefix': 'singUP', 'frameIndices': [0, 2], 'offsets': [0, 0]},
+                    {'name': 'singRIGHT', 'prefix': 'singRIGHT', 'offsets': [0, 0]},
+                    {'name': 'singLEFTmiss', 'prefix': 'singLEFTmiss', 'offsets': [0, 0]},
+                    {'name': 'hey', 'prefix': 'hey', 'offsets': [0, 0]}]}, *vm, 'data', 'characters', 'vatlas.json')
 
     # ---- Codename mod
     cm = ['mods', 'Codename Mod']
@@ -372,6 +577,20 @@ def main():
     with open(p(*cm, 'data', 'characters', 'crapper.xml'), 'w') as f:
         f.write(xml)
 
+    # Psych character drawn from an Adobe Animate atlas, animations by symbol name
+    ad = os.path.join(ROOT, *mod, 'images', 'characters', 'atlasdude')
+    write_animation(build_animate_symbols(ad, 'atlasdude', (230, 60, 160, 255), (250, 250, 250, 255), 'dude'), ad)
+    write_json({'animations': [
+        {'anim': 'idle', 'name': 'dude idle', 'fps': 24, 'loop': False, 'indices': [], 'offsets': [0, 0]},
+        {'anim': 'singLEFT', 'name': 'dude left', 'fps': 24, 'loop': False, 'indices': [], 'offsets': [0, 0]},
+        {'anim': 'singDOWN', 'name': 'dude down', 'fps': 24, 'loop': False, 'indices': [0, 1, 2, 3, 9], 'offsets': [0, 0]},
+        {'anim': 'singUP', 'name': 'dude up', 'fps': 24, 'loop': False, 'indices': [], 'offsets': [0, 0]},
+        {'anim': 'singRIGHT', 'name': 'dude right', 'fps': 24, 'loop': False, 'indices': [], 'offsets': [0, 0]},
+        {'anim': 'hey', 'name': 'dude hey', 'fps': 24, 'loop': False, 'indices': [], 'offsets': [0, 0]}],
+        'image': 'characters/atlasdude', 'scale': 1, 'sing_duration': 4, 'healthicon': 'atlasdude', 'position': [0, 0],
+        'camera_position': [0, 0], 'flip_x': False, 'no_antialiasing': False, 'healthbar_colors': [230, 60, 160]},
+        *mod, 'characters', 'atlasdude.json')
+
     # ---- sprite sheets without character files
     sg = dict(body=(150, 90, 230, 255), accent=(255, 255, 255, 255), face_right=False, scale=0.95)
     build_sheet(os.path.join(ROOT, *mod, 'images', 'characters', 'sheetguy'),
@@ -386,7 +605,7 @@ def main():
     build_sheet(os.path.join(ROOT, *mod, 'images', 'noteSplashes'), splash)
 
     pack = ('mods', 'Char Pack')
-    os.makedirs(os.path.join(ROOT, *pack, 'images', 'characters', 'animguy'))
+    os.makedirs(os.path.join(ROOT, *pack, 'images', 'characters'))
     pk = dict(body=(240, 70, 70, 255), accent=(255, 220, 0, 255), face_right=True, scale=0.9)
     build_sheet(os.path.join(ROOT, *pack, 'images', 'characters', 'packchar'),
         anim_frames('packchar idle', 'idle', 6, **pk) + anim_frames('packchar left', 'left', 2, **pk) +
@@ -395,9 +614,9 @@ def main():
     px = dict(body=(90, 220, 255, 255), accent=(0, 0, 0, 255), face_right=True, scale=0.35)
     build_packer(os.path.join(ROOT, *pack, 'images', 'characters', 'pixelpal'),
         anim_frames('idle', 'idle', 4, **px) + anim_frames('left', 'left', 2, **px) + anim_frames('right', 'right', 2, **px))
-    write_json({'AN': {'N': 'animguy', 'TL': {'L': []}}, 'SD': {}}, *pack, 'images', 'characters', 'animguy', 'Animation.json')
-    write_json({'ATLAS': {'SPRITES': []}, 'meta': {'image': 'spritemap1.png'}}, *pack, 'images', 'characters', 'animguy', 'spritemap1.json')
-    Image.new('RGBA', (4, 4), (0, 0, 0, 0)).save(os.path.join(ROOT, *pack, 'images', 'characters', 'animguy', 'spritemap1.png'))
+    # Adobe Animate atlas (optimized keys, frame labels), no character file
+    ag = os.path.join(ROOT, *pack, 'images', 'characters', 'animguy')
+    write_animation(build_animate_labels(ag, 'animguy', (255, 150, 40, 255), (40, 40, 200, 255)), ag)
     write_json({'title': 'Char Pack', 'description': 'Characters only', 'api_version': '0.8.0'}, *pack, 'pack.json')
 
     # ---- zip of everything

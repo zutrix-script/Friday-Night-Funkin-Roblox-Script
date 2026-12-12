@@ -51,6 +51,7 @@ export class World {
     this.lastTime = 0;
     this.onFrame = null; // (dt, frame, camera) => void  (AR / preview controller)
     this.onTick = null;  // (songTime, dt) => void        (HUD)
+    this.passthrough = false; // drawn over a live camera picture (AR or camera mode)
     this.viewSize = new THREE.Vector2(1, 1);
     this.resize = this.resize.bind(this);
     window.addEventListener('resize', this.resize);
@@ -70,8 +71,10 @@ export class World {
    * Bring the characters of a loaded battle into the world.
    * @param {object} battle  from prepareBattle()
    * @param {(label:string, frac:number)=>void} [progress]
+   * @param {{sizeOf?: (name:string) => number}} [opts]  remembered size of a role's character
    */
-  async build(battle, progress = () => {}) {
+  async build(battle, progress = () => {}, opts = {}) {
+    const sizeOf = opts.sizeOf || (() => 1);
     this.clearBattle();
     this.battle = battle;
     const engine = battle.song.mod.engine;
@@ -95,8 +98,9 @@ export class World {
         const { flipX } = roleOrientation(assets.def, role, engine);
         const actor = new Actor({ assets, textures: this.textures.get(assets), flipX, facing: roleFacing(role) });
         const performer = createPerformer(battle, role, assets, engine);
-        this.cast.addActor(slot, name, actor, performer);
+        this.cast.addActor(slot, name, actor, performer, sizeOf(name));
       }
+      slot.user.scale = sizeOf(main ? main.name : role.name);
     }
     this.cast.layout();
     progress('Ready', 1);
@@ -141,7 +145,7 @@ export class World {
     this.lighting.update(dt);
     if (this.scene.environment !== this.lighting.envTexture) this.scene.environment = this.lighting.envTexture;
     spriteGlobals.uTime.value = now / 1000;
-    spriteGlobals.uGrain.value = r.xr.isPresenting ? this.lighting.grainAmount() : 0;
+    spriteGlobals.uGrain.value = r.xr.isPresenting || this.passthrough ? this.lighting.grainAmount() : 0;
     spriteGlobals.uViewSize.value.copy(this.viewSize);
     spriteGlobals.uOccOn.value = this.occlusion.active ? 1 : 0;
 

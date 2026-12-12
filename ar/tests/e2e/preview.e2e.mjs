@@ -119,15 +119,16 @@ try {
   await page.locator('#tab-sheets').click();
   await page.waitForSelector('#sheet-grid:not([hidden]) .sheet');
   let sheetNames = await page.locator('#sheet-grid .sheet .nm').allTextContents();
-  for (const n of ['rapper', 'sheetguy', 'packchar', 'pixelpal', 'animguy', 'BOYFRIEND', 'GF_assets', 'vrapper', 'crapper']) assert.ok(sheetNames.includes(n), `sheet ${n} listed`);
+  for (const n of ['rapper', 'sheetguy', 'packchar', 'pixelpal', 'animguy', 'atlasdude', 'vatlas', 'BOYFRIEND', 'GF_assets', 'vrapper', 'crapper']) assert.ok(sheetNames.includes(n), `sheet ${n} listed`);
   assert.ok(!sheetNames.includes('noteSplashes'), 'non-character sheets are folded away');
   // thumbnails load as cards scroll into view
-  await page.waitForFunction(() => [...document.querySelectorAll('#sheet-grid .sheet:not(.unsupported) .thumb')].filter((i) => i.src && i.complete).length >= 3, null, { timeout: 20000 });
+  await page.waitForFunction(() => [...document.querySelectorAll('#sheet-grid .sheet .thumb')].filter((i) => i.src && i.complete).length >= 3, null, { timeout: 20000 });
   await page.waitForFunction(() => [...document.querySelectorAll('#sheet-grid .sheet')].some((c) => /Used by rapper/.test(c.textContent)));
-  for (const card of await page.locator('#sheet-grid .sheet:not(.unsupported)').all()) await card.scrollIntoViewIfNeeded();
-  await page.waitForFunction(() => [...document.querySelectorAll('#sheet-grid .sheet:not(.unsupported) .thumb')].every((i) => i.src && i.complete), null, { timeout: 20000 });
+  for (const card of await page.locator('#sheet-grid .sheet').all()) await card.scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => [...document.querySelectorAll('#sheet-grid .sheet .thumb')].every((i) => i.src && i.complete), null, { timeout: 20000 });
   await page.locator('#sheet-grid').evaluate((g) => { g.scrollTop = 0; });
   assert.equal(await page.locator('#sheet-grid .sheet.broken').count(), 0);
+  assert.equal(await page.locator('#sheet-grid .sheet.atlas').count(), 3, 'Animate atlases are listed with thumbnails');
   if (shots) await page.screenshot({ path: path.join(shots, '7-sheets.png') });
   await page.locator('.sheet-more button').click();
   await page.waitForFunction(() => [...document.querySelectorAll('#sheet-grid .sheet .nm')].some((n) => n.textContent === 'noteSplashes'));
@@ -172,6 +173,79 @@ try {
   await page.locator('#hud-exit').click();
   await page.waitForSelector('#home:not([hidden]) .song');
 
+  // an Adobe Animate atlas: composited frames in the viewer, a remembered
+  // size, then into a song at that size
+  const setRange = (loc, v) => loc.evaluate((el, x) => { el.value = String(x); el.dispatchEvent(new Event('input', { bubbles: true })); }, v);
+  await page.locator('#tab-sheets').click();
+  await page.locator('#sheet-grid .sheet', { hasText: 'animguy' }).click();
+  await page.waitForSelector('#details .sv-anims .chip');
+  const aa = Object.fromEntries(await page.locator('#details .sv-anims .chip').evaluateAll((els) => els.map((e) => [e.firstChild.textContent, +e.querySelector('b').textContent])));
+  assert.deepEqual([aa.idle, aa.singLEFT, aa.singUP, aa.hey, aa.singLEFTmiss], [6, 4, 4, 3, 2], JSON.stringify(aa));
+  assert.match(await page.locator('#details .facts').textContent(), /Frame labels\s*7.*Symbols\s*4/);
+  await page.locator('#details .sv-anims .chip', { hasText: /^singLEFT4$/ }).click();
+  await page.waitForTimeout(200);
+  const atlasDrawn = await page.evaluate(() => {
+    const c = document.querySelector('.sv-canvas');
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 200) n++;
+    return n;
+  });
+  assert.ok(atlasDrawn > 2000, `the atlas animation is drawn (${atlasDrawn} px)`);
+  const heightBefore = await page.locator('.sv-height b').textContent();
+  await setRange(page.locator('.sv-size input[type=range]'), Math.log2(1.5));
+  assert.equal(await page.locator('.sv-size .sz-val').textContent(), '1.5×');
+  const heightAfter = await page.locator('.sv-height b').textContent();
+  assert.ok(Math.abs(parseFloat(heightAfter) - parseFloat(heightBefore) * 1.5) < 0.02, `${heightBefore} -> ${heightAfter}`);
+  assert.equal(await page.evaluate(() => window.fnfAR.sizes.get('char pack|sheet|characters/animguy')), 1.5);
+  if (shots) await page.screenshot({ path: path.join(shots, '10-atlas-viewer.png') });
+  await page.locator('.sv-use .btn', { hasText: 'As opponent' }).click();
+  await page.waitForSelector('#song-list:not([hidden]) .song.sel');
+  assert.equal(await page.locator('.castcard').first().locator('.sz-val').textContent(), '1.5×', 'the song panel shows the same size');
+  await page.locator('.btn.play').click();
+  await page.waitForFunction(() => window.fnfAR.show.started, null, { timeout: 30000 });
+  const ao = await page.evaluate(() => {
+    const s = window.fnfAR.world.cast.slots.find((x) => x.id === 'opponent');
+    const d = s.active.actor.assets.def;
+    return { name: d.name, aligned: d.aligned, labels: d.atlasInfo.labels.length, scale: s.user.scale, group: s.group.scale.x, warnings: window.fnfAR.world.battle.warnings };
+  });
+  assert.deepEqual([ao.name, ao.aligned, ao.labels, ao.scale, ao.group], ['animguy', true, 7, 1.5, 1.5], JSON.stringify(ao));
+  const ap = await poseAt(60);
+  assert.equal(ap.opponent, 'singLEFT');
+  if (shots) await page.screenshot({ path: path.join(shots, '11-atlas-in-song.png') });
+  // the in-game size slider changes the same remembered size
+  await page.locator('#hud-cast').click();
+  await page.waitForSelector('#panel .castrow .sizectl');
+  await setRange(page.locator('#panel .castrow').first().locator('input[type=range]'), Math.log2(0.8));
+  assert.equal(await page.evaluate(() => window.fnfAR.world.cast.slots.find((x) => x.id === 'opponent').group.scale.x), 0.8);
+  assert.equal(await page.evaluate(() => window.fnfAR.sizes.get('char pack|sheet|characters/animguy')), 0.8);
+  await page.locator('#panel button', { hasText: 'Reset positions' }).click();
+  assert.equal(await page.evaluate(() => window.fnfAR.world.cast.slots.find((x) => x.id === 'opponent').user.scale), 0.8, 'reset positions keeps sizes');
+  await page.locator('#hud-exit').click();
+  await page.waitForSelector('#home:not([hidden]) .song');
+  assert.equal(await page.locator('.castcard').first().locator('.sz-val').textContent(), '0.8×');
+  await page.locator('.castcard').first().locator('.sz-reset').click();
+  assert.equal(await page.evaluate(() => window.fnfAR.sizes.get('char pack|sheet|characters/animguy')), 1);
+
+  // a Psych character drawn from an atlas by symbol name, as the player
+  await page.locator('.song', { hasText: 'Rap Test' }).click();
+  await page.locator('.castcard select').nth(1).selectOption('atlasdude');
+  await page.locator('.btn.play').click();
+  await page.waitForFunction(() => window.fnfAR.show.started, null, { timeout: 30000 });
+  const ad = await page.evaluate(() => {
+    const a = window.fnfAR.world.cast.slots.find((x) => x.id === 'player').active.actor.assets;
+    return { name: a.def.name, labels: a.def.atlasInfo.labels.length, clips: Object.fromEntries([...a.clips].map(([k, c]) => [k, c.frames.length])), warnings: a.warnings };
+  });
+  assert.equal(ad.name, 'atlasdude');
+  assert.equal(ad.labels, 0);
+  assert.deepEqual(ad.clips, { idle: 6, singLEFT: 4, singDOWN: 4, singUP: 4, singRIGHT: 4, hey: 3 }, JSON.stringify(ad));
+  assert.deepEqual(ad.warnings, []);
+  const dp = await poseAt(4060);
+  assert.equal(dp.player, 'singLEFT');
+  await page.locator('#hud-exit').click();
+  await page.waitForSelector('#home:not([hidden]) .song');
+  await page.locator('.castcard select').nth(1).selectOption({ index: 0 });
+
   // 11. a V-Slice and a Codename song also play
   for (const name of ['Pixel Clash', 'Code Duel', 'Tutorial Test']) {
     await page.locator('.song', { hasText: name }).click();
@@ -188,6 +262,21 @@ try {
     await page.locator('#hud-exit').click();
     await page.waitForSelector('#home:not([hidden]) .song');
   }
+
+  // a V-Slice character drawn from an atlas with full key names
+  await page.locator('.song', { hasText: 'Pixel Clash' }).click();
+  await page.locator('.castcard select').first().selectOption('vatlas');
+  await page.locator('.btn.play').click();
+  await page.waitForFunction(() => window.fnfAR.show.started, null, { timeout: 30000 });
+  const va = await page.evaluate(() => {
+    const a = window.fnfAR.world.cast.slots.find((x) => x.id === 'opponent').active.actor.assets;
+    return { name: a.def.name, renderType: a.def.renderType, up: a.clips.get('singUP').frames.length, miss: a.clips.get('singLEFTmiss').frames.length, warnings: a.warnings };
+  });
+  assert.deepEqual(va, { name: 'vatlas', renderType: 'animate', up: 2, miss: 2, warnings: [] });
+  await page.waitForTimeout(300);
+  if (shots) await page.screenshot({ path: path.join(shots, '12-vslice-atlas.png') });
+  await page.locator('#hud-exit').click();
+  await page.waitForSelector('#home:not([hidden]) .song');
 
   const real = errors.filter((e) => !/favicon|service worker|serviceWorker/i.test(e));
   assert.deepEqual(real, [], 'no errors in the page');

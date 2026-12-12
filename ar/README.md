@@ -5,25 +5,31 @@ FNF or mod folder, pick a song, place the characters on your floor through
 the camera, and watch them battle to the song's music, using the mod's own
 sprites, animations and charts.
 
-It is a web app (WebXR, three.js). It runs in Chrome on Android phones with
-ARCore and needs no install or build step.
+It is a web app (WebXR, three.js) and needs no install or build step. On
+Android phones with ARCore, Chrome runs it in full AR. Every other phone
+(iPhone included) gets **camera mode**: the same battle over your live
+camera.
 
 ## Using it
 
-1. Open the app on an ARCore phone in Chrome (see *Hosting* below).
+1. Open the app on your phone (see *Hosting* below): Chrome on an ARCore
+   Android phone for full AR, any phone browser for camera mode.
 2. **Open your FNF folder** (the one with `assets` and `mods`), a single mod
    folder, or a `.zip` of either. On Android, folder picking isn't always
    possible: zip the folder with a file manager and open the zip.
 3. **Songs** lists every song found, grouped by mod. Pick one to see its
-   characters, difficulty and BPM. You can listen to it, or change who plays
-   each role.
-4. **Sprite sheets** lists every sprite sheet in the opened mods, including
-   character packs that have no songs. Tap one to play its animations. Then
-   use *As opponent / As player / As girlfriend* to put it in a song. A sheet
-   without a character file still works: its idle and sing animations are
-   matched by their frame names.
-5. Press **PLAY**. Allow the camera, point the phone at the floor, and tap
-   **Place characters here**. The song starts after the countdown.
+   characters, difficulty and BPM. You can listen to it, change who plays
+   each role, and set each character's **size**.
+4. **Sprite sheets** lists every sprite sheet and Adobe Animate texture atlas
+   in the opened mods, including character packs that have no songs. Tap one
+   to play its animations and set its size. Then use *As opponent / As
+   player / As girlfriend* to put it in a song. A sheet or atlas without a
+   character file still works: its idle and sing animations are matched by
+   their frame names or frame labels.
+5. Choose how to watch (**Full AR**, **Camera** or **3D view**; the best one
+   your phone supports is picked for you) and press **PLAY**. Allow the
+   camera, point the phone at the floor, and tap **Place characters here**.
+   The song starts after the countdown.
 
 In AR you can:
 
@@ -34,8 +40,42 @@ In AR you can:
 * hide characters or change their size in the Characters panel;
 * adjust light, shadows, occlusion, volume and audio sync in the Light panel.
 
-On devices without AR (for example iPhone and iPad, whose browsers have no
-WebXR AR), the same battle plays in a **3D view** you can orbit.
+### Camera mode (phones without full AR)
+
+iPhone and iPad browsers have no WebXR AR. Neither do Android phones without
+ARCore or browsers other than Chrome. On these, **Camera** mode shows the
+live rear camera with the characters standing on the floor in front of you.
+The view turns with your phone (gyroscope) and the characters stay where you
+put them, but walking isn't tracked: drag the floor to bring them closer.
+The home screen says why full AR isn't available on your phone.
+
+* The floor isn't detected. It is assumed to be the phone's height below
+  the phone. **Size** in the placing bar switches between *Floor ·
+  standing* (1.4 m), *Floor · sitting* (1.0 m) and *On a table* (0.4 m,
+  tabletop-size characters). The Light panel has a **Phone height** slider
+  for anything in between. If the characters look too near or too far, set
+  the height. If they slide when you turn the phone, set the **Camera
+  angle** (the camera's field of view, 64° by default).
+* A portrait picture is narrow. Hold the phone sideways to see the whole
+  line-up.
+* The light is estimated from the camera picture. As you look around, the
+  app learns where the room is bright, then lights and shadows the
+  characters to match.
+* On iPhone, allow **Motion & Orientation Access** when asked. Without it,
+  the camera still works but the view doesn't turn.
+
+The **3D view** shows only the characters over a plain backdrop, with no
+camera. You can orbit around them.
+
+### Character sizes
+
+Each character has one size (0.2× to 4×), remembered in your browser. The
+song panel, the sprite sheet viewer and the in-game Characters panel all
+change the same value, and so does pinching or scrolling a selected
+character. A character keeps its size in every song, and each character in a
+"Change Character" event keeps its own. The sheet viewer shows how tall that
+is in AR at life size. *Reset positions* keeps sizes; *Normal sizes* sets
+everyone back to 1×.
 
 ### Your files are only read
 
@@ -51,21 +91,34 @@ your browser supports reopening folders. You can forget it in Settings.
 | Charts | Psych / legacy JSON, V-Slice `-metadata` + `-chart`, Codename `strumLines` |
 | Characters | `characters/*.json` (Psych), `data/characters/*.json` (V-Slice), `data/characters/*.xml` (Codename), base game characters |
 | Sprite sheets | Sparrow `.xml`, Packer `.txt`, TexturePacker `.json` |
+| Texture atlases | Adobe Animate (`Animation.json` + `spritemap*.json/.png`), both the optimized and the full-key format: symbols, frame labels, layers, loop / play once / single frame, tint, brightness, alpha and advanced color effects, rotated pieces, several spritemaps |
 | Audio | `Inst` + `Voices` (single or per character), `.ogg` / `.mp3` / `.wav` |
 | Events | character changes, Play Animation, Hey!, alt animations and alt idles, GF sections |
 
-Not supported yet: Adobe Animate texture atlases (they are listed, but
-marked as unsupported). Lua and HScript scripts are not run. Stages are left
-out on purpose: only the characters appear, standing on your real floor.
+Animate atlas animations are found the way the engines look them up: by
+frame label (V-Slice, Codename), else by symbol name (Psych's
+`addBySymbol`); frame indices count from the label or symbol start. Each
+frame is composited from its pieces once, while the song loads, into
+ordinary textures. On phones, very large atlases are drawn a little smaller
+to fit memory (the Characters panel notes it). Mask layers, filters (blur,
+glow) and blend modes are not applied.
+
+Lua and HScript scripts are not run. Stages are left out on purpose: only the
+characters appear, standing on your real floor.
 
 ## How it looks real
 
 * **Placement.** WebXR hit testing finds the floor. Anchors keep the
-  characters fixed in the room.
+  characters fixed in the room. In camera mode, the gyroscope turns the 3D
+  camera and its field of view is matched to the camera picture, so the
+  characters stay on the floor as you look around.
 * **Light.** ARCore light estimation measures the room's light: its
   direction, intensity and color (spherical harmonics). It also lights the
   characters and supplies a reflection map where the phone supports it.
-  Exposure adapts to the room.
+  Exposure adapts to the room. In camera mode, small samples of the camera
+  picture are mapped onto the directions around you. Their average gives
+  the ambient light, and the brightest patch (a window or a lamp) gives the
+  main light's direction, color and strength.
 * **Shading.** Each sprite gets a normal map generated from its outline, so
   it is shaded like a rounded figure rather than a flat card.
 * **Shadows.** Every character casts a soft shadow, plus a contact shadow at
@@ -75,7 +128,8 @@ out on purpose: only the characters appear, standing on your real floor.
 
 ## Hosting
 
-The app is static files, but WebXR needs HTTPS (or `localhost`):
+The app is static files, but the camera and WebXR need HTTPS (or
+`localhost`):
 
 * **GitHub Pages**: if Pages is on for this repository, the app is at
   `https://<owner>.github.io/<repository>/ar/` once this folder is on the
@@ -91,8 +145,9 @@ The app is static files, but WebXR needs HTTPS (or `localhost`):
 python3 tests/fixtures/make_fixture.py /tmp/fnf-fixture   # needs Pillow + ffmpeg
 export FNF_FIXTURE=/tmp/fnf-fixture
 
-node --test tests/unit/*.test.mjs           # mod formats, zip reader, charts, performers, sprite sheets
+node --test tests/unit/*.test.mjs           # mod formats, zip reader, charts, performers, sprite sheets, camera math
 node tests/e2e/preview.e2e.mjs [shots/]     # Chromium + Playwright: songs, sheets, 3D view battle
+node tests/e2e/camera.e2e.mjs [shots/]      # camera mode on an emulated Android phone: fake camera, virtual gyroscope
 
 # AR, with an emulated device (Meta's IWER + its synthetic environment):
 npm install --no-save iwer @iwer/sem

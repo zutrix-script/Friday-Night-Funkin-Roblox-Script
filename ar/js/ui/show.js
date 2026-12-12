@@ -1,24 +1,26 @@
-// One performance: loads the song, opens AR (or the 3D view), lets you place
-// the characters, then plays the battle with the HUD (play/pause, seek,
-// restart, exit, character and lighting panels).
+// One performance: loads the song, opens AR, camera mode or the 3D view,
+// lets you place the characters, then plays the battle with the HUD
+// (play/pause, seek, restart, exit, character and lighting panels).
+// `this.ar` is the camera-based controller: ARMode (WebXR, room tracking)
+// or CameraMode (live camera + gyroscope, for phones without WebXR AR).
 
 import { $, h, add, clear, formatTime } from '../util/dom.js';
 import { prepareBattle, SIDE_LABEL } from '../game/battle.js';
 import { audioContext } from '../audio/player.js';
 import { ARMode } from '../xr/ar.js';
+import { CameraMode, PRESET_ORDER, CAMERA_PRESETS, DEFAULT_FOV } from '../xr/camera.js';
 import { PreviewMode } from '../xr/preview.js';
 import { CastGestures } from '../xr/gestures.js';
 import { LoadError } from '../mods/model.js';
 import { ENGINE_LABEL } from '../mods/library.js';
 import { setIcon } from './icons.js';
-import { fillIcon, toast } from './common.js';
-
-const SIZE_LABEL = { auto: 'Size: Auto', life: 'Size: Life', table: 'Size: Tabletop' };
+import { fillIcon, toast, sizeControl } from './common.js';
+import { sizeKey } from '../game/sizes.js';
 
 export class Show {
   /**
    * @param {() => import('../render/world.js').World} getWorld
-   * @param {object} o  { library, settings, saveSettings(), onExit() }
+   * @param {object} o  { library, settings, saveSettings(), sizes, onExit() }
    */
   constructor(getWorld, o) {
     this.getWorld = getWorld;
@@ -57,7 +59,7 @@ export class Show {
   /**
    * Start a song. Called from the PLAY tap: AR must be requested before any await.
    * @param {object} song
-   * @param {{difficulty:string, choices:object, mode:'ar'|'preview'}} opts
+   * @param {{difficulty:string, choices:object, mode:'ar'|'camera'|'preview'}} opts
    */
   begin(song, opts) {
     if (this.active) return;
@@ -76,6 +78,7 @@ export class Show {
     this.world = world;
     document.body.classList.add('in-view');
     document.body.classList.toggle('in-ar', opts.mode === 'ar');
+    document.body.classList.toggle('in-camera', opts.mode === 'camera');
     $('#home').hidden = true;
     this.ui.hidden = false;
     $('#endcard').hidden = true;
@@ -86,7 +89,7 @@ export class Show {
     $('#transport').hidden = true;
     $('#placebar').hidden = true;
     $('#hud-cast').hidden = true;
-    $('#hud-move').title = opts.mode === 'ar' ? 'Move characters' : 'Re-center view';
+    $('#hud-move').title = opts.mode === 'preview' ? 'Re-center view' : 'Move characters';
     $('#hud-move').setAttribute('aria-label', $('#hud-move').title);
     this.setLoading(`Loading ${song.name}`, 'Reading the chart…', 0);
     world.clock = null;
@@ -94,18 +97,28 @@ export class Show {
     world.start();
 
     let arStart = null;
-    if (opts.mode === 'ar') {
-      this.ar = new ARMode(world, this.ui);
-      this.ar.sizeMode = this.o.settings.sizeMode || 'auto';
+    const st = this.o.settings;
+    if (opts.mode === 'ar' || opts.mode === 'camera') {
+      if (opts.mode === 'ar') {
+        this.ar = new ARMode(world, this.ui);
+        this.ar.sizeMode = st.sizeMode || 'auto';
+      } else {
+        this.ar = new CameraMode(world, { preset: st.cameraPreset, height: st.cameraHeight, fov: st.cameraFov });
+        this.ar.addEventListener('motion', (e) => this.onMotion(e.detail));
+        this.ar.addEventListener('lost', (e) => {
+          this.pause();
+          this.showError({ title: 'The camera stopped', message: e.detail, detail: 'You can watch the battle in the 3D view instead, or go back and press PLAY again.' }, true);
+        });
+      }
       this.ar.addEventListener('state', (e) => this.onARState(e.detail.state));
       this.ar.addEventListener('end', () => { if (this.active) this.exit(true); });
       this.ar.addEventListener('visibility', (e) => { if (e.detail === 'hidden' && this.audio?.playing) this.pause(); });
       this.ar.addEventListener('tap', () => this.togglePlay());
       this.ar.addEventListener('placerequest', () => this.place());
-      arStart = this.ar.start(); // requests the AR session right now (needs the tap)
+      arStart = this.ar.start(); // asks for the camera right now (needs the tap)
       this.gestures = new CastGestures($('#touch-layer'), {
         world,
-        camera: () => world.renderer.xr.getCamera(),
+        camera: () => this.ar.camera,
         moveGroup: true,
         enabled: () => this.ar && this.ar.state === 'placed',
         onSelect: () => this.refreshPanel(),
@@ -125,12 +138,14 @@ export class Show {
     });
 
     if (arStart) {
+      const mode = this.ar;
       arStart.then((features) => {
         if (!features.domOverlay) toast('This browser shows no buttons in AR: tap to place, tap again to pause, use Back to exit.');
       }, (err) => {
+        if (!this.active || this.ar !== mode) return;
         this.arFailed = true;
         this.abort.abort();
-        this.showError({
+        this.showError(mode.kind === 'camera' ? cameraError(err) : {
           title: 'AR could not start',
           message: err.name === 'NotAllowedError' ? 'Camera access was not allowed, or AR was cancelled.' : (err.message || String(err)),
           detail: 'You can watch the battle in the 3D view instead.',
@@ -144,7 +159,9 @@ export class Show {
       battle.audio.userOffset = this.o.settings.offset || 0;
       battle.audio.setVolume(this.o.settings.volume ?? 1);
       battle.audio.addEventListener('ended', () => this.onEnded());
-      await world.build(battle, (label, f) => this.setLoading(null, label, 0.9 + f * 0.1));
+      await world.build(battle, (label, f) => this.setLoading(null, label, 0.9 + f * 0.1), {
+        sizeOf: (name) => this.o.sizes.get(sizeKey(this.o.library, battle.song.mod, name)),
+      });
       if (!this.active) return;
       world.clock = () => this.idleTime();
       $('#hud-cast').hidden = false;
@@ -222,22 +239,41 @@ export class Show {
   onARState(state) {
     const hint = $('#hud-hint');
     const ready = !!this.battle && !!this.world.cast.slots.length;
+    const camera = this.ar?.kind === 'camera';
     $('#placebar').hidden = !(state === 'placing' && ready);
-    $('#hud-size').textContent = SIZE_LABEL[this.ar?.sizeMode || 'auto'];
+    if (this.ar) $('#hud-size').textContent = this.ar.sizeLabel;
     if (state === 'starting') {
       hint.hidden = false;
       hint.innerHTML = '<span class="spin"></span>Starting the camera…';
     } else if (state === 'scanning') {
       hint.hidden = false;
-      hint.innerHTML = '<span class="spin"></span>Point at the floor and move your phone slowly';
+      if (camera) hint.textContent = 'Point your phone down at the floor';
+      else hint.innerHTML = '<span class="spin"></span>Point at the floor and move your phone slowly';
     } else if (state === 'placing') {
       hint.hidden = false;
       hint.textContent = ready ? 'Tap to put the characters here' : 'Floor found! Loading the characters…';
     } else if (state === 'placed') {
       hint.hidden = true;
       $('#transport').hidden = !this.battle;
+      if (camera && !this.cameraTipShown) {
+        this.cameraTipShown = true;
+        const sideways = this.ar.crowded && innerHeight > innerWidth ? ' Hold it sideways to see everyone.' : '';
+        toast(this.ar.motion.tracking
+          ? `Turn your phone to look around.${sideways} Walking isn't tracked here: drag the floor to move everyone.`
+          : `Drag the floor to move everyone, pinch to resize.${sideways}`, '', 7000);
+      }
       if (this.battle && !this.started) this.startSong();
     }
+  }
+
+  /** Camera mode: the phone's motion sensors answered. */
+  onMotion(state) {
+    if (state === 'denied') {
+      toast('Motion access was not allowed, so the view won\'t turn with your phone. On iPhone: close the tab, open the page again and press Allow (or Settings › Safari › Motion & Orientation Access).', 'err', 8000);
+    } else if (state === 'unavailable') {
+      toast('No motion sensor found, so the view won\'t turn with your phone. The camera and characters still work.', '', 6000);
+    }
+    if (this.panel === 'light') this.refreshPanel();
   }
 
   place() {
@@ -247,11 +283,17 @@ export class Show {
 
   cycleSize() {
     if (!this.ar) return;
-    const order = ['auto', 'life', 'table'];
-    this.ar.sizeMode = order[(order.indexOf(this.ar.sizeMode) + 1) % order.length];
-    this.o.settings.sizeMode = this.ar.sizeMode;
+    if (this.ar.kind === 'camera') {
+      this.ar.setPreset(PRESET_ORDER[(PRESET_ORDER.indexOf(this.ar.preset) + 1) % PRESET_ORDER.length]);
+      this.o.settings.cameraPreset = this.ar.preset;
+      delete this.o.settings.cameraHeight;
+    } else {
+      const order = ['auto', 'life', 'table'];
+      this.ar.sizeMode = order[(order.indexOf(this.ar.sizeMode) + 1) % order.length];
+      this.o.settings.sizeMode = this.ar.sizeMode;
+    }
     this.o.saveSettings();
-    $('#hud-size').textContent = SIZE_LABEL[this.ar.sizeMode];
+    $('#hud-size').textContent = this.ar.sizeLabel;
   }
 
   moveCharacters() {
@@ -266,6 +308,9 @@ export class Show {
   onArrange(kind) {
     // after moving everyone in AR, re-anchor at the new spot
     if (this.ar && kind === 'group-end') this.ar.requestAnchor();
+    // a character resized by pinching / scrolling keeps that size
+    const sel = this.world?.cast.selected;
+    if (sel && (kind === 'pinch-end' || kind === 'wheel')) this.saveSize(sel);
     if (this.panel === 'cast') this.refreshPanel();
   }
 
@@ -402,6 +447,14 @@ export class Show {
     else this.renderLightPanel(box);
   }
 
+  /** Remember a slot's current size for the character it shows. */
+  saveSize(slot) {
+    const cast = this.world.cast;
+    const e = slot.active || cast.entryAt(slot, 0);
+    if (!e || !this.battle) return;
+    e.size = this.o.sizes.set(sizeKey(this.o.library, this.battle.song.mod, e.name), slot.user.scale);
+  }
+
   renderCastPanel(box) {
     const cast = this.world.cast;
     box.append(h('h3', null, 'Characters'));
@@ -414,12 +467,12 @@ export class Show {
       const icon = h('div', { class: 'hicon' });
       fillIcon(icon, this.o.library, entry.actor.assets.mod || this.song.mod, entry.actor.assets.def.healthIcon || entry.actor.assets.def.name);
       const vis = h('input', { type: 'checkbox', 'aria-label': `Show ${entry.actor.assets.def.name}`, checked: s.hidden ? undefined : true, onchange: (e) => { s.hidden = !e.target.checked; cast.updateCatcher(); } });
-      const size = h('input', {
-        type: 'range', min: '0.3', max: '3', step: '0.05', value: String(s.user.scale), 'aria-label': `Size of ${entry.actor.assets.def.name}`,
-        oninput: (e) => { s.user.scale = +e.target.value; cast.applySlot(s); cast.updateCatcher(); },
+      const size = sizeControl({
+        value: s.user.scale, name: entry.actor.assets.def.name,
+        onInput: (v) => { cast.setSlotSize(s, v); this.saveSize(s); },
       });
       const row = h('div', { class: `castrow${cast.selected === s ? ' sel' : ''}`, onclick: (e) => {
-        if (e.target.tagName === 'INPUT') return;
+        if (e.target.closest('input, button, .sizectl')) return;
         cast.selected = cast.selected === s ? null : s;
         this.refreshPanel();
       } },
@@ -431,6 +484,7 @@ export class Show {
     }
     box.append(h('div', { class: 'row', style: { display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap' } },
       h('button', { class: 'btn small ghost', type: 'button', onclick: () => { cast.resetUser(); this.refreshPanel(); } }, 'Reset positions'),
+      h('button', { class: 'btn small ghost', type: 'button', onclick: () => { for (const s of cast.slots) { cast.setSlotSize(s, 1); this.saveSize(s); } this.refreshPanel(); } }, 'Normal sizes'),
       h('button', { class: 'btn small ghost', type: 'button', onclick: () => { cast.setYaw(0); if (!this.ar) cast.setScale(1); this.refreshPanel(); } }, 'Reset turn')));
     if (this.battle?.warnings.length) {
       box.append(h('h4', null, 'Loading notes'), h('ul', { class: 'warnlist' }, this.battle.warnings.map((w) => h('li', null, w))));
@@ -447,9 +501,10 @@ export class Show {
   renderLightPanel(box) {
     const L = this.world.lighting;
     const info = L.info();
-    const src = { xr: 'Measured by the camera (ARCore)', room: this.ar ? 'Default (waiting for the camera estimate)' : 'Studio light', camera: 'Estimated from the camera image', manual: 'Manual' }[info.source] || info.source;
+    const src = { xr: 'Measured by the camera (ARCore)', room: this.ar ? 'Default (waiting for the camera estimate)' : 'Studio light', camera: 'Estimated from the camera picture', manual: 'Manual' }[info.source] || info.source;
     const occ = this.world.occlusion;
-    const occText = !this.ar ? 'Only in AR' : !this.ar.features.depth ? 'Not supported on this device' : !occ.enabled ? 'Off' : occ.calibrated ? 'On' : 'Calibrating…';
+    const cam = this.ar?.kind === 'camera' ? this.ar : null;
+    const occText = !this.ar || cam ? 'Only in full AR' : !this.ar.features.depth ? 'Not supported on this device' : !occ.enabled ? 'Off' : occ.calibrated ? 'On' : 'Calibrating…';
     box.append(h('h3', null, 'Light & sync'),
       h('div', { class: 'kv' },
         h('b', null, 'Light'), h('span', null, src),
@@ -466,6 +521,21 @@ export class Show {
     };
     const toggle = (label, checked, onchange) => h('div', { class: 'prow' }, h('span', null, label),
       h('label', { class: 'toggle' }, h('input', { type: 'checkbox', checked: checked ? true : undefined, 'aria-label': label, onchange: (e) => onchange(e.target.checked) }), h('i')));
+
+    if (cam) {
+      const st = this.o.settings;
+      const motion = { tracking: cam.motion.source === 'sensor' ? 'Gyroscope' : 'Motion sensor', starting: 'Starting…', denied: 'Not allowed', unavailable: 'No sensor (view is fixed)', off: 'Off' }[cam.motion.state] || cam.motion.state;
+      add(box, h('h4', null, 'Camera'),
+        h('div', { class: 'kv' }, h('b', null, 'Turning'), h('span', null, motion), h('b', null, 'Walking'), h('span', null, 'Not tracked (needs full AR)')),
+        h('div', { class: 'prow stack' }, h('span', null, 'Where you hold the phone'), h('div', { class: 'modes small', role: 'group', 'aria-label': 'Where you hold the phone' },
+          ...PRESET_ORDER.map((p) => h('button', { type: 'button', 'aria-pressed': String(cam.preset === p && !cam.customHeight), onclick: () => {
+            cam.setPreset(p); st.cameraPreset = p; delete st.cameraHeight; this.o.saveSettings();
+            $('#hud-size').textContent = cam.sizeLabel; this.refreshPanel();
+          } }, CAMERA_PRESETS[p].label)))),
+        slider('Phone height', 0.1, 2.2, 0.05, cam.height, (v) => `${v.toFixed(2)} m`, (v) => { cam.setHeight(v); st.cameraHeight = cam.customHeight; this.o.saveSettings(); }),
+        slider('Camera angle', 40, 100, 1, cam.fov, (v) => `${Math.round(v)}°`, (v) => { cam.setFov(v); st.cameraFov = v === DEFAULT_FOV ? undefined : v; this.o.saveSettings(); }),
+        h('p', { class: 'note' }, 'Phone height is how high you hold the phone above the floor or table the characters stand on: it sets how far away they look. If they seem to slide when you turn the phone, adjust the camera angle.'));
+    }
 
     add(box, h('h4', null, 'Look'),
       toggle('Shadows', this.world.cast.showShadows, (v) => { this.world.cast.showShadows = v; }),
@@ -500,7 +570,9 @@ export class Show {
     this.preview = null;
     const ar = this.ar;
     this.ar = null;
-    if (ar && !fromSessionEnd) await ar.end();
+    // camera mode has no session that ends by itself: always close the camera
+    if (ar && (!fromSessionEnd || ar.kind === 'camera')) await ar.end();
+    ar?.reticle.removeFromParent();
     const w = this.world;
     if (w) {
       w.clock = null;
@@ -519,9 +591,20 @@ export class Show {
     $('#endcard').hidden = true;
     this.arFailed = false;
     this.ui.hidden = true;
-    document.body.classList.remove('in-view', 'in-ar');
+    document.body.classList.remove('in-view', 'in-ar', 'in-camera');
     if (!keepWorld) this.o.onExit();
   }
+}
+
+/** What to say when camera mode can't open the camera. */
+function cameraError(err) {
+  const name = err && err.name;
+  const message = name === 'NotAllowedError' || name === 'SecurityError'
+    ? 'Camera access was not allowed. Allow the camera for this page (tap the icon next to the address, or in your browser\'s site settings) and press PLAY again.'
+    : name === 'NotFoundError' || name === 'OverconstrainedError' ? 'No camera was found on this device.'
+      : name === 'NotReadableError' || name === 'AbortError' ? 'The camera is busy: another app or tab may be using it. Close it and press PLAY again.'
+        : (err && err.message) || String(err);
+  return { title: 'The camera could not start', message, detail: 'You can watch the battle in the 3D view instead.' };
 }
 
 function kelvinCss(k) {

@@ -83,8 +83,9 @@ export class Cast {
     return slot;
   }
 
-  addActor(slot, name, actor, performer) {
-    slot.entries.set(name.toLowerCase(), { name, actor, performer });
+  /** @param {number} [size] the character's remembered size */
+  addActor(slot, name, actor, performer, size = 1) {
+    slot.entries.set(name.toLowerCase(), { name, actor, performer, size });
     slot.group.add(actor.group);
     actor.setVisible(false);
   }
@@ -93,7 +94,7 @@ export class Cast {
   layout() {
     const widthOf = (s) => {
       let w = 0;
-      for (const e of s.entries.values()) w = Math.max(w, e.actor.widthM);
+      for (const e of s.entries.values()) w = Math.max(w, e.actor.widthM * (e.size || 1));
       return w || 1;
     };
     const firstOf = (side) => this.slots.find((x) => x.side === side && x.entries.size) || null;
@@ -124,8 +125,18 @@ export class Cast {
     s.group.scale.setScalar(s.user.scale);
   }
 
+  /** Back to the game's arrangement (sizes are kept: they belong to the characters). */
   resetUser() {
-    for (const s of this.slots) { s.user = { dx: 0, dz: 0, yaw: 0, scale: 1 }; this.applySlot(s); }
+    for (const s of this.slots) { s.user = { dx: 0, dz: 0, yaw: 0, scale: s.user.scale }; this.applySlot(s); }
+    this.updateCatcher();
+  }
+
+  /** Change a slot's size (and its showing character's). */
+  setSlotSize(s, size) {
+    s.user.scale = size;
+    const e = s.active || this.entryAt(s, 0);
+    if (e) e.size = size;
+    this.applySlot(s);
     this.updateCatcher();
   }
 
@@ -179,6 +190,8 @@ export class Cast {
       if (s.active !== entry) {
         if (s.active) s.active.actor.setVisible(false);
         s.active = entry;
+        // each character keeps its own size ("Change Character" events)
+        if (entry.size && entry.size !== s.user.scale) { s.user.scale = entry.size; this.applySlot(s); this.updateCatcher(); }
       }
       entry.actor.setVisible(!s.hidden);
       if (s.hidden) continue;
@@ -223,10 +236,22 @@ export class Cast {
     return box;
   }
 
+  /** Half the width of the line-up, from its center (meters, before the group scale). */
+  get halfWidth() {
+    let w = 0.5;
+    for (const s of this.slots) {
+      if (s.hidden) continue;
+      let cw = 0;
+      for (const e of s.entries.values()) cw = Math.max(cw, e.actor.widthM);
+      w = Math.max(w, Math.abs(s.group.position.x) + (cw * s.user.scale) / 2);
+    }
+    return w;
+  }
+
   /** Height of the tallest character (meters, before the group scale). */
   get tallest() {
     let h = 0;
-    for (const s of this.slots) for (const e of s.entries.values()) h = Math.max(h, e.actor.heightM * s.user.scale);
+    for (const s of this.slots) for (const e of s.entries.values()) h = Math.max(h, e.actor.heightM * (e === s.active ? s.user.scale : e.size || 1));
     return h || 1.5;
   }
 }

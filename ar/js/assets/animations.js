@@ -12,6 +12,9 @@
  * @typedef {{ name:string, frames:number[], fps:number, loop:boolean, offset:[number,number], flipX:boolean, flipY:boolean }} Clip
  */
 
+/** Character pixels per meter in the world (FNF characters are ~300-450 px tall). */
+export const PIXELS_PER_METER = 340;
+
 const numAfter = (name, prefixLen, postfixLen) => {
   const mid = name.substring(prefixLen, name.length - postfixLen);
   const m = mid.match(/^\s*(-?\d+)/);
@@ -127,7 +130,8 @@ export function guessAnimations(frames) {
   if (danceL !== null && danceR !== null) { add('danceLeft', danceL); add('danceRight', danceR); }
   add('idle', pick(/idle/i, /dance/i, /stand/i, /bop/i));
   for (const d of ['LEFT', 'DOWN', 'UP', 'RIGHT']) {
-    add(`sing${d}`, pick(new RegExp(`(note|sing|pose).*\\b${d}\\b`, 'i'), new RegExp(`\\b${d}\\b.*(note|sing|pose)`, 'i'), new RegExp(`\\b${d}\\b`, 'i'), new RegExp(d, 'i')));
+    // "singLEFT" / "BF NOTE LEFT" / "left pose"; never "danceLeft"
+    add(`sing${d}`, pick(new RegExp(`sing[\\s_-]*${d}`, 'i'), new RegExp(`(note|sing|pose).*\\b${d}\\b`, 'i'), new RegExp(`\\b${d}\\b.*(note|sing|pose)`, 'i'), new RegExp(`^(?!.*dance).*\\b${d}\\b`, 'i'), new RegExp(`^(?!.*dance).*${d}`, 'i')));
   }
   add('hey', pick(/\bhey\b/i, /cheer/i));
   if (!anims.some((a) => a.name === 'idle' || a.name === 'danceLeft') && prefixes.length) add('idle', prefixes[0]);

@@ -3,10 +3,12 @@
 // sheet can be put into a song as the opponent, player or girlfriend.
 
 import { h, clear, add } from '../util/dom.js';
-import { whenVisible, toast } from './common.js';
+import { whenVisible, toast, sizeControl } from './common.js';
+import { sizeKey } from '../game/sizes.js';
 import { loadSheetImage, posterFrame, drawPoster, drawFrame, sheetPrefixes, ThumbQueue } from '../assets/sheetview.js';
 import { loadCharacterAssets } from '../assets/character.js';
-import { Rig, autoAlignOffsets } from '../assets/animations.js';
+import { loadAnimatePoster } from '../assets/animate.js';
+import { Rig, autoAlignOffsets, PIXELS_PER_METER } from '../assets/animations.js';
 import { sheetCharacter, sheetRef, charRef } from '../mods/sheets.js';
 
 const FORMAT_LABEL = { sparrow: 'Sparrow XML', packer: 'Packer TXT', json: 'JSON atlas', animate: 'Adobe Animate atlas' };
@@ -21,7 +23,7 @@ function formatBytes(n) {
 export class SheetBrowser {
   /**
    * @param {import('../mods/library.js').ModLibrary} library
-   * @param {{ onUse(ref:string, side:string, label:string):void, onRender():void }} hooks
+   * @param {{ onUse(ref:string, side:string, label:string):void, onRender():void, sizes?: import('../game/sizes.js').CharacterSizes }} hooks
    */
   constructor(library, hooks) {
     this.library = library;
@@ -105,14 +107,14 @@ export class SheetBrowser {
         lastGroup = group;
       }
       const img = h('img', { class: 'thumb', alt: '', width: String(THUMB), height: String(THUMB), decoding: 'async' });
-      const sub = s.usedBy.length ? `Used by ${s.usedBy.join(', ')}` : s.format === 'animate' ? 'not supported yet' : (s.folder ? `${s.folder}/` : 'images/');
+      const sub = s.usedBy.length ? `Used by ${s.usedBy.join(', ')}` : s.format === 'animate' ? 'Animate atlas' : (s.folder ? `${s.folder}/` : 'images/');
       const card = h('li', {
-        class: `sheet${this.selected === s ? ' sel' : ''}${s.format === 'animate' ? ' unsupported' : ''}`,
+        class: `sheet${this.selected === s ? ' sel' : ''}${s.format === 'animate' ? ' atlas' : ''}`,
         tabindex: '0', role: 'option', 'aria-selected': String(this.selected === s), title: `images/${s.rel}`,
         onclick: () => this.select(s),
         onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.select(s); } },
-      }, h('div', { class: 'tbox' }, s.format === 'animate' ? h('span', { class: 'tlabel' }, 'Animate atlas') : img), h('div', { class: 'nm' }, s.name), h('div', { class: 'sub' }, sub));
-      if (s.format !== 'animate') whenVisible(img, () => this.fillThumb(s, img, card));
+      }, h('div', { class: 'tbox' }, img, s.format === 'animate' ? h('span', { class: 'tbadge' }, 'ATLAS') : null), h('div', { class: 'nm' }, s.name), h('div', { class: 'sub' }, sub));
+      whenVisible(img, () => this.fillThumb(s, img, card));
       this.cards.set(s.id, card);
       list.append(card);
     }
@@ -129,6 +131,7 @@ export class SheetBrowser {
     let p = this.thumbs.get(sheet.id);
     if (!p) {
       p = this.queue.add(async () => {
+        if (sheet.format === 'animate') return this.atlasThumb(sheet);
         const { frames, image } = await loadSheetImage(sheet, 1024);
         try {
           const c = document.createElement('canvas');
@@ -143,6 +146,22 @@ export class SheetBrowser {
       this.thumbs.set(sheet.id, p);
     }
     return p;
+  }
+
+  /** Thumbnail of an Animate atlas: its first idle frame, composited. */
+  async atlasThumb(sheet) {
+    const dir = sheet.atlas.slice(0, sheet.atlas.lastIndexOf('/'));
+    const { frame, image, width, height } = await loadAnimatePoster(sheet.mod.vfs, dir, 1024);
+    if (!image) return { url: null, frames: 0, width, height };
+    try {
+      const c = document.createElement('canvas');
+      c.width = THUMB; c.height = THUMB;
+      drawPoster(c, image, frame);
+      const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+      return { url: blob ? URL.createObjectURL(blob) : null, frames: 0, width, height };
+    } finally {
+      image.bitmap.close();
+    }
   }
 
   fillThumb(sheet, img, card) {
@@ -191,26 +210,23 @@ export class SheetBrowser {
       return;
     }
     const canvas = h('canvas', { class: 'sv-canvas', 'aria-label': `${s.name} animation preview` });
-    const status = h('div', { class: 'sv-status' }, s.format === 'animate' ? '' : 'Loading…');
+    const status = h('div', { class: 'sv-status' }, s.format === 'animate' ? 'Building the atlas frames…' : 'Loading…');
     const anims = h('div', { class: 'sv-anims', role: 'group', 'aria-label': 'Animations' });
     const facts = h('div', { class: 'facts' });
     const notes = h('div', { class: 'sv-notes' });
+    const sizeBox = h('div', { class: 'sv-size' });
     box.append(
       h('button', { class: 'btn small ghost d-back', type: 'button', onclick: () => this.close() }, '‹ Sprite sheets'),
       h('div', { class: 'd-head' },
         h('h2', null, s.name),
-        h('div', { class: 'd-mod' }, `${s.mod.name} · images/${s.rel}${s.image ? `.${s.image.split('.').pop()}` : ''}`)),
+        h('div', { class: 'd-mod' }, `${s.mod.name} · images/${s.rel}${s.image ? `.${s.image.split('.').pop()}` : '/'}`)),
       h('div', { class: 'sv-stage' }, canvas, status),
     );
-    if (s.format === 'animate') {
-      box.append(h('p', { class: 'note warn' }, 'This is an Adobe Animate texture atlas (Animation.json + spritemap). The app can\'t draw these yet, so it can\'t be used as a character.'));
-      return;
-    }
     const playBtn = h('button', { class: 'btn small alt', type: 'button', 'aria-pressed': 'true' }, '❚❚ Pause');
     const flipBtn = h('button', { class: 'btn small ghost', type: 'button', 'aria-pressed': 'false' }, '⇆ Flip');
     box.append(
       h('div', null, h('div', { class: 'd-label' }, 'Animations'), anims, h('div', { class: 'sv-controls' }, playBtn, flipBtn)),
-      facts, notes,
+      sizeBox, facts, notes,
       h('div', null,
         h('div', { class: 'd-label' }, 'Put in a song'),
         h('div', { class: 'sv-use' }, ...[['opponent', 'As opponent'], ['player', 'As player'], ['gf', 'As girlfriend']].map(([side, label]) => h('button', {
@@ -223,7 +239,7 @@ export class SheetBrowser {
     this.view = v;
     playBtn.onclick = () => { v.playing = !v.playing; playBtn.textContent = v.playing ? '❚❚ Pause' : '▶ Play'; playBtn.setAttribute('aria-pressed', String(v.playing)); };
     flipBtn.onclick = () => { v.flip = !v.flip; flipBtn.setAttribute('aria-pressed', String(v.flip)); };
-    this.load(v, anims, facts, notes, status);
+    this.load(v, { anims, facts, notes, status, sizeBox });
   }
 
   /** What to store as the role's character for this sheet. */
@@ -233,7 +249,7 @@ export class SheetBrowser {
     return sheetRef(sheet);
   }
 
-  async load(v, anims, facts, notes, status) {
+  async load(v, { anims, facts, notes, status, sizeBox }) {
     const s = v.sheet;
     let assets;
     try {
@@ -245,7 +261,7 @@ export class SheetBrowser {
       } else {
         def = sheetCharacter(s.mod, s.rel);
       }
-      assets = await loadCharacterAssets(s.mod, def, { maxTextureSize: 2048 });
+      assets = await loadCharacterAssets(s.mod, def, { maxTextureSize: 2048, bakeBudget: 16e6, allLabels: true });
     } catch (err) {
       if (!v.alive) return;
       status.textContent = `Can't show this sheet: ${err.message || err}${err.detail ? ` ${err.detail}` : ''}`;
@@ -258,8 +274,8 @@ export class SheetBrowser {
 
     // named animations (from the character file, or matched by name) ...
     const clips = new Map(assets.clips);
-    if (assets.def.autoMap) autoAlignOffsets(new Rig(assets.def, assets.frames, clips, false));
-    const named = [...clips.keys()];
+    if (assets.def.autoMap && !assets.def.aligned) autoAlignOffsets(new Rig(assets.def, assets.frames, clips, false));
+    const named = [...clips.keys()].filter((n) => !clips.get(n).raw);
     // ... plus every other animation in the sheet
     const used = new Set();
     for (const c of clips.values()) for (const f of c.frames) used.add(f);
@@ -285,18 +301,45 @@ export class SheetBrowser {
     }
     pick(named.includes('idle') ? 'idle' : named.includes('danceLeft') ? 'danceLeft' : clips.keys().next().value);
 
+    this.renderSize(v, sizeBox);
+
     const img0 = assets.images[0];
+    const ai = assets.def.atlasInfo;
     add(facts,
-      h('span', null, h('b', null, 'Frames '), String(assets.frames.length)),
-      h('span', null, h('b', null, 'Image '), `${img0.origWidth}×${img0.origHeight}`),
+      ai ? h('span', null, h('b', null, 'Frame labels '), String(ai.labels.length)) : h('span', null, h('b', null, 'Frames '), String(assets.frames.length)),
+      ai ? h('span', null, h('b', null, 'Symbols '), String(ai.symbols)) : null,
+      ai ? h('span', null, h('b', null, ai.spritemaps.length > 1 ? `Spritemaps (${ai.spritemaps.length}) ` : 'Spritemap '), `${ai.spritemaps[0].width}×${ai.spritemaps[0].height}`)
+        : h('span', null, h('b', null, 'Image '), `${img0.origWidth}×${img0.origHeight}`),
       h('span', null, h('b', null, 'Atlas '), FORMAT_LABEL[s.format] || s.format),
       s.size ? h('span', null, h('b', null, 'Size '), formatBytes(s.size)) : null,
       s.usedBy.length ? h('span', null, h('b', null, 'Character file '), s.usedBy.join(', ')) : null);
-    if (!s.usedBy.length) notes.append(h('p', { class: 'note' }, 'No character file uses this sheet, so its idle and sing animations were matched by their names. You can still put it in any song.'));
+    if (!s.usedBy.length) {
+      notes.append(h('p', { class: 'note' }, s.format === 'animate'
+        ? 'No character file uses this atlas, so its idle and sing animations were matched by their frame labels. You can still put it in any song.'
+        : 'No character file uses this sheet, so its idle and sing animations were matched by their names. You can still put it in any song.'));
+    }
     const warn = assets.warnings.filter((w) => !/^No character file/.test(w));
     if (warn.length) notes.append(h('p', { class: 'note warn' }, warn.join(' ')));
 
     this.animate(v);
+  }
+
+  /** The character's remembered size, with how tall that is in AR at life size. */
+  renderSize(v, box) {
+    const sizes = this.hooks.sizes;
+    if (!sizes) return;
+    const s = v.sheet;
+    const key = sizeKey(this.library, s.mod, this.refFor(s));
+    const rig = new Rig(v.assets.def, v.assets.frames, v.clips, false);
+    const rest = rig.restClip();
+    const q = rig.quad(rest, rest.frames[0]);
+    const f = v.assets.feet;
+    const baseM = Math.max(0.2, ((f.bottom - f.top) * (q.y1 - q.y0)) / PIXELS_PER_METER);
+    const height = h('div', { class: 'sv-height' });
+    const say = (size) => { height.replaceChildren('About ', h('b', null, `${(baseM * size).toFixed(2)} m`), ' tall in AR at life size'); };
+    const ctl = sizeControl({ value: sizes.get(key), name: s.usedBy[0] || s.name, onInput: (x) => { say(sizes.set(key, x)); } });
+    say(sizes.get(key));
+    box.append(h('div', { class: 'd-label' }, 'Size in songs'), ctl, height);
   }
 
   rig(v) {
