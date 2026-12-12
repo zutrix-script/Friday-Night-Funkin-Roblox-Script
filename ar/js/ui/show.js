@@ -11,14 +11,15 @@ import { CastGestures } from '../xr/gestures.js';
 import { LoadError } from '../mods/model.js';
 import { ENGINE_LABEL } from '../mods/library.js';
 import { setIcon } from './icons.js';
-import { fillIcon, toast } from './common.js';
+import { fillIcon, toast, sizeControl } from './common.js';
+import { sizeKey } from '../game/sizes.js';
 
 const SIZE_LABEL = { auto: 'Size: Auto', life: 'Size: Life', table: 'Size: Tabletop' };
 
 export class Show {
   /**
    * @param {() => import('../render/world.js').World} getWorld
-   * @param {object} o  { library, settings, saveSettings(), onExit() }
+   * @param {object} o  { library, settings, saveSettings(), sizes, onExit() }
    */
   constructor(getWorld, o) {
     this.getWorld = getWorld;
@@ -144,7 +145,9 @@ export class Show {
       battle.audio.userOffset = this.o.settings.offset || 0;
       battle.audio.setVolume(this.o.settings.volume ?? 1);
       battle.audio.addEventListener('ended', () => this.onEnded());
-      await world.build(battle, (label, f) => this.setLoading(null, label, 0.9 + f * 0.1));
+      await world.build(battle, (label, f) => this.setLoading(null, label, 0.9 + f * 0.1), {
+        sizeOf: (name) => this.o.sizes.get(sizeKey(this.o.library, battle.song.mod, name)),
+      });
       if (!this.active) return;
       world.clock = () => this.idleTime();
       $('#hud-cast').hidden = false;
@@ -266,6 +269,9 @@ export class Show {
   onArrange(kind) {
     // after moving everyone in AR, re-anchor at the new spot
     if (this.ar && kind === 'group-end') this.ar.requestAnchor();
+    // a character resized by pinching / scrolling keeps that size
+    const sel = this.world?.cast.selected;
+    if (sel && (kind === 'pinch-end' || kind === 'wheel')) this.saveSize(sel);
     if (this.panel === 'cast') this.refreshPanel();
   }
 
@@ -402,6 +408,14 @@ export class Show {
     else this.renderLightPanel(box);
   }
 
+  /** Remember a slot's current size for the character it shows. */
+  saveSize(slot) {
+    const cast = this.world.cast;
+    const e = slot.active || cast.entryAt(slot, 0);
+    if (!e || !this.battle) return;
+    e.size = this.o.sizes.set(sizeKey(this.o.library, this.battle.song.mod, e.name), slot.user.scale);
+  }
+
   renderCastPanel(box) {
     const cast = this.world.cast;
     box.append(h('h3', null, 'Characters'));
@@ -414,12 +428,12 @@ export class Show {
       const icon = h('div', { class: 'hicon' });
       fillIcon(icon, this.o.library, entry.actor.assets.mod || this.song.mod, entry.actor.assets.def.healthIcon || entry.actor.assets.def.name);
       const vis = h('input', { type: 'checkbox', 'aria-label': `Show ${entry.actor.assets.def.name}`, checked: s.hidden ? undefined : true, onchange: (e) => { s.hidden = !e.target.checked; cast.updateCatcher(); } });
-      const size = h('input', {
-        type: 'range', min: '0.3', max: '3', step: '0.05', value: String(s.user.scale), 'aria-label': `Size of ${entry.actor.assets.def.name}`,
-        oninput: (e) => { s.user.scale = +e.target.value; cast.applySlot(s); cast.updateCatcher(); },
+      const size = sizeControl({
+        value: s.user.scale, name: entry.actor.assets.def.name,
+        onInput: (v) => { cast.setSlotSize(s, v); this.saveSize(s); },
       });
       const row = h('div', { class: `castrow${cast.selected === s ? ' sel' : ''}`, onclick: (e) => {
-        if (e.target.tagName === 'INPUT') return;
+        if (e.target.closest('input, button, .sizectl')) return;
         cast.selected = cast.selected === s ? null : s;
         this.refreshPanel();
       } },
@@ -431,6 +445,7 @@ export class Show {
     }
     box.append(h('div', { class: 'row', style: { display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap' } },
       h('button', { class: 'btn small ghost', type: 'button', onclick: () => { cast.resetUser(); this.refreshPanel(); } }, 'Reset positions'),
+      h('button', { class: 'btn small ghost', type: 'button', onclick: () => { for (const s of cast.slots) { cast.setSlotSize(s, 1); this.saveSize(s); } this.refreshPanel(); } }, 'Normal sizes'),
       h('button', { class: 'btn small ghost', type: 'button', onclick: () => { cast.setYaw(0); if (!this.ar) cast.setScale(1); this.refreshPanel(); } }, 'Reset turn')));
     if (this.battle?.warnings.length) {
       box.append(h('h4', null, 'Loading notes'), h('ul', { class: 'warnlist' }, this.battle.warnings.map((w) => h('li', null, w))));

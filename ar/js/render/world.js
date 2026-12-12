@@ -70,8 +70,10 @@ export class World {
    * Bring the characters of a loaded battle into the world.
    * @param {object} battle  from prepareBattle()
    * @param {(label:string, frac:number)=>void} [progress]
+   * @param {{sizeOf?: (name:string) => number}} [opts]  remembered size of a role's character
    */
-  async build(battle, progress = () => {}) {
+  async build(battle, progress = () => {}, opts = {}) {
+    const sizeOf = opts.sizeOf || (() => 1);
     this.clearBattle();
     this.battle = battle;
     const engine = battle.song.mod.engine;
@@ -95,8 +97,9 @@ export class World {
         const { flipX } = roleOrientation(assets.def, role, engine);
         const actor = new Actor({ assets, textures: this.textures.get(assets), flipX, facing: roleFacing(role) });
         const performer = createPerformer(battle, role, assets, engine);
-        this.cast.addActor(slot, name, actor, performer);
+        this.cast.addActor(slot, name, actor, performer, sizeOf(name));
       }
+      slot.user.scale = sizeOf(main ? main.name : role.name);
     }
     this.cast.layout();
     progress('Ready', 1);

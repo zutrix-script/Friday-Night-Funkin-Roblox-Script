@@ -63,7 +63,7 @@ export async function decodeImage(blob, maxSize = 4096, name = 'image') {
   return { bitmap, width: bitmap.width, height: bitmap.height, origWidth: size.width, origHeight: size.height };
 }
 
-function make2D(w, h) {
+export function make2D(w, h) {
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
@@ -143,4 +143,38 @@ export async function frameThumbnail(bitmap, frame, k, size = 160) {
     return URL.createObjectURL(b);
   }
   return c.toDataURL('image/png');
+}
+
+/**
+ * Draw one atlas frame into the display rectangle (x0,y0)-(x1,y1) of the
+ * current canvas transform.
+ */
+export function drawFrame(ctx, image, frame, x0, y0, x1, y1, flipX = false, flipY = false) {
+  const k = image.k;
+  // atlas pixels of the display corners top-left, top-right, bottom-left
+  const [p0, p1, p2] = frameCorners(frame);
+  let q0 = [x0, y0]; let q1 = [x1, y0]; let q2 = [x0, y1];
+  if (flipX) { q0 = [x1, q0[1]]; q1 = [x0, q1[1]]; q2 = [x1, q2[1]]; }
+  if (flipY) { q0 = [q0[0], y1]; q1 = [q1[0], y1]; q2 = [q2[0], y0]; }
+  // affine map from atlas pixels to display: A * (p - p0) + q0
+  const e1 = [(p1[0] - p0[0]) * k, (p1[1] - p0[1]) * k];
+  const e2 = [(p2[0] - p0[0]) * k, (p2[1] - p0[1]) * k];
+  const det = e1[0] * e2[1] - e2[0] * e1[1];
+  if (Math.abs(det) < 1e-9) return;
+  const f1 = [q1[0] - q0[0], q1[1] - q0[1]];
+  const f2 = [q2[0] - q0[0], q2[1] - q0[1]];
+  // A = [f1 f2] * inverse([e1 e2])
+  const i00 = e2[1] / det; const i01 = -e2[0] / det; const i10 = -e1[1] / det; const i11 = e1[0] / det;
+  const a = f1[0] * i00 + f2[0] * i10;
+  const b = f1[1] * i00 + f2[1] * i10;
+  const c = f1[0] * i01 + f2[0] * i11;
+  const d = f1[1] * i01 + f2[1] * i11;
+  const px = p0[0] * k; const py = p0[1] * k;
+  const e = q0[0] - (a * px + c * py);
+  const f = q0[1] - (b * px + d * py);
+  ctx.save();
+  ctx.transform(a, b, c, d, e, f);
+  const sx = frame.x * k; const sy = frame.y * k; const sw = frame.w * k; const sh = frame.h * k;
+  if (sw > 0 && sh > 0) ctx.drawImage(image.bitmap, sx, sy, sw, sh, sx, sy, sw, sh);
+  ctx.restore();
 }

@@ -19,6 +19,7 @@ test('every sprite sheet of a mod is listed, characters first', async () => {
   const { lib, summary } = await openLibrary();
   const test = lib.sheets(modNamed(lib, 'Test Mod'));
   assert.deepEqual(test.map((s) => [s.rel, s.format, s.character]), [
+    ['characters/atlasdude', 'animate', true],
     ['characters/rapper', 'sparrow', true],
     ['characters/sheetguy', 'sparrow', true],
     ['noteSplashes', 'sparrow', false],
@@ -71,7 +72,7 @@ test('a bare sheet becomes a character with animations matched by name', async (
   assert.equal(guessAnimations(pf).find((a) => a.name === 'idle').prefix, 'idle');
 });
 
-test('characters of other mods and unsupported sheets resolve (or fail) clearly', async () => {
+test('characters of other mods and Animate atlases resolve (or fail) clearly', async () => {
   const { lib } = await openLibrary();
   const v = modNamed(lib, 'VSlice Mod');
   const t = modNamed(lib, 'Test Mod');
@@ -81,9 +82,11 @@ test('characters of other mods and unsupported sheets resolve (or fail) clearly'
   const plain = await lib.resolveRef(t, 'rapper');
   assert.equal(plain.mod, t);
   const anim = lib.sheets(modNamed(lib, 'Char Pack')).find((s) => s.name === 'animguy');
-  await assert.rejects(lib.resolveRef(t, sheetRef(anim)), /Adobe Animate/);
+  const atlas = await lib.resolveRef(t, sheetRef(anim));
+  assert.equal(atlas.def.autoMap, true);
+  assert.deepEqual(atlas.def.imagePaths, ['images/characters/animguy']);
   await assert.rejects(lib.resolveRef(t, 'sheet:m999:characters/x'), /no longer open/);
-  assert.deepEqual(lib.ownCharacters(t), ['rapper']);
+  assert.deepEqual(lib.ownCharacters(t), ['atlasdude', 'rapper']);
 });
 
 test('a sheet picked for a role replaces the chart character', async () => {

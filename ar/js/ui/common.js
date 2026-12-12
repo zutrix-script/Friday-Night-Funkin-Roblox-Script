@@ -1,6 +1,7 @@
 // Shared UI pieces: toasts, modal dialogs, health icons.
 
 import { $, h, clear } from '../util/dom.js';
+import { formatSize, sizeToSlider, sliderToSize, SLIDER_MIN, SLIDER_MAX } from '../game/sizes.js';
 
 export function toast(msg, kind = '', ms = 3500) {
   const t = h('div', { class: `toast ${kind}`, role: kind === 'err' ? 'alert' : 'status' }, msg);
@@ -98,3 +99,40 @@ export function rgbColor(c) {
 }
 
 export { clear };
+
+/**
+ * A character size slider (log scale, snaps to 1×) with its value and a
+ * reset button. `el.setValue(v)` updates it without calling onInput.
+ * @param {{value:number, name:string, onInput:(v:number)=>void, label?:string}} o
+ */
+export function sizeControl(o) {
+  let value = o.value;
+  const out = h('output', { class: 'sz-val' }, formatSize(value));
+  const range = h('input', {
+    type: 'range', min: String(SLIDER_MIN), max: String(SLIDER_MAX), step: '0.01', value: String(sizeToSlider(value)),
+    'aria-label': `Size of ${o.name}`, 'aria-valuetext': formatSize(value),
+  });
+  const reset = h('button', { class: 'sz-reset', type: 'button', title: 'Back to the normal size', 'aria-label': `Normal size for ${o.name}` }, '1×');
+  const show = (v, moveRange) => {
+    value = v;
+    out.textContent = formatSize(v);
+    range.setAttribute('aria-valuetext', formatSize(v));
+    const normal = Math.abs(v - 1) < 0.005;
+    reset.classList.toggle('off', normal); // keeps its space so sliders line up
+    reset.disabled = normal;
+    if (moveRange) range.value = String(sizeToSlider(v));
+  };
+  range.addEventListener('input', () => {
+    let v = sliderToSize(range.value);
+    if (Math.abs(v - 1) < 0.04) v = 1; // easy to get back to exactly 1×
+    show(v, false);
+    o.onInput(v);
+  });
+  range.addEventListener('click', (e) => e.stopPropagation());
+  reset.addEventListener('click', (e) => { e.stopPropagation(); show(1, true); o.onInput(1); });
+  const el = h('div', { class: 'sizectl' }, h('span', { class: 'sz-lbl' }, o.label || 'Size'), range, out, reset);
+  show(value, true);
+  el.setValue = (v) => show(v, true);
+  el.input = range;
+  return el;
+}

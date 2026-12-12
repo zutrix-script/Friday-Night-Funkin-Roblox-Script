@@ -4,7 +4,8 @@
 
 import { $, h, clear } from '../util/dom.js';
 import { ENGINE_LABEL } from '../mods/library.js';
-import { fillIcon, whenVisible, rgbColor, toast } from './common.js';
+import { fillIcon, whenVisible, rgbColor, toast, sizeControl } from './common.js';
+import { sizeKey } from '../game/sizes.js';
 import { DEFAULT_CHARACTER } from '../game/battle.js';
 import { SheetBrowser } from './sheets.js';
 import { charRef, sheetRef } from '../mods/sheets.js';
@@ -14,7 +15,7 @@ const ROLE_LABEL = { opponent: 'Opponent', player: 'Player', gf: 'Girlfriend' };
 export class HomeScreen {
   /**
    * @param {import('../mods/library.js').ModLibrary} library
-   * @param {object} hooks  { onPlay(song, opts), onPreview(song), stopPreview(), arStatus() }
+   * @param {object} hooks  { onPlay(song, opts), onPreview(song), stopPreview(), arStatus(), sizes }
    */
   constructor(library, hooks) {
     this.library = library;
@@ -29,6 +30,7 @@ export class HomeScreen {
     this.tab = 'songs';          // 'songs' | 'sheets'
     this.pendingPick = null;     // {ref, side, label}: put in the next song picked
     this.sheetsUI = new SheetBrowser(library, {
+      sizes: hooks.sizes,
       onUse: (ref, side, label) => this.usePick(ref, side, label),
       onRender: () => { if (this.tab === 'sheets') { this.renderChips(); this.renderList(); } },
     });
@@ -295,7 +297,13 @@ export class HomeScreen {
         }
         if (r.name && !listed.has(r.name)) sel.append(opt(r.name, lib.refLabel(r.name))); // picked from "Other sprite sheets"
         if (r.side === 'gf') sel.append(opt('', '— nobody —'));
-        castBox.append(h('div', { class: 'castcard' }, h('div', { class: 'role' }, ROLE_LABEL[r.side]), icon, sel));
+        const ref = r.name; // '' = nobody
+        const sizes = this.hooks.sizes;
+        const size = ref && sizes ? sizeControl({
+          value: sizes.get(sizeKey(lib, s.mod, ref)), name: lib.refLabel(ref),
+          onInput: (v) => sizes.set(sizeKey(lib, s.mod, ref), v),
+        }) : null;
+        castBox.append(h('div', { class: 'castcard' }, h('div', { class: 'role' }, ROLE_LABEL[r.side]), icon, sel, size));
       }
     }
     box.append(h('div', null, h('div', { class: 'd-label' }, 'Characters'), castBox));
@@ -348,8 +356,9 @@ export class HomeScreen {
     const sheets = [];
     for (const m of lib.mods) {
       for (const x of lib.sheets(m)) {
-        if (!x.character || x.format === 'animate') continue;
-        sheets.push([sheetRef(x), m === song.mod ? `${x.name} (sheet)` : `${x.name} (sheet · ${m.name})`]);
+        if (!x.character) continue;
+        const kind = x.format === 'animate' ? 'atlas' : 'sheet';
+        sheets.push([sheetRef(x), m === song.mod ? `${x.name} (${kind})` : `${x.name} (${kind} · ${m.name})`]);
       }
     }
     if (sheets.length) more.push({ label: 'Sprite sheets (animations matched by name)', items: sheets });

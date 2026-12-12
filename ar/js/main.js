@@ -15,6 +15,7 @@ import { toast, modal, forgetIcons } from './ui/common.js';
 import { setIcon } from './ui/icons.js';
 import { World } from './render/world.js';
 import { formatBytes } from './util/dom.js';
+import { CharacterSizes } from './game/sizes.js';
 
 // ---------------------------------------------------------------- settings
 
@@ -38,18 +39,23 @@ function getWorld() {
   return world;
 }
 
+// one remembered size per character (song panel, sheet viewer, in-game panel)
+const sizes = new CharacterSizes();
+
 const home = new HomeScreen(library, {
   onPlay: (song, opts) => play(song, opts),
   onPreview: (song) => listen(song),
   stopPreview: () => { preview.stop(); previewSong = null; },
   isPreviewing: (song) => previewSong === song && preview.playingKey === song.id,
   arStatus: () => ar,
+  sizes,
 });
 
 const show = new Show(getWorld, {
   library,
   settings,
   saveSettings,
+  sizes,
   onExit: () => home.show(),
 });
 
@@ -275,4 +281,4 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 }
 
 // for debugging and automated tests
-window.fnfAR = { library, home, show, get world() { return world; }, settings };
+window.fnfAR = { library, home, show, get world() { return world; }, settings, sizes };

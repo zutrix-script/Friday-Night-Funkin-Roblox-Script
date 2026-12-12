@@ -15,13 +15,14 @@ ARCore and needs no install or build step.
    folder, or a `.zip` of either. On Android, folder picking isn't always
    possible: zip the folder with a file manager and open the zip.
 3. **Songs** lists every song found, grouped by mod. Pick one to see its
-   characters, difficulty and BPM. You can listen to it, or change who plays
-   each role.
-4. **Sprite sheets** lists every sprite sheet in the opened mods, including
-   character packs that have no songs. Tap one to play its animations. Then
-   use *As opponent / As player / As girlfriend* to put it in a song. A sheet
-   without a character file still works: its idle and sing animations are
-   matched by their frame names.
+   characters, difficulty and BPM. You can listen to it, change who plays
+   each role, and set each character's **size**.
+4. **Sprite sheets** lists every sprite sheet and Adobe Animate texture atlas
+   in the opened mods, including character packs that have no songs. Tap one
+   to play its animations and set its size. Then use *As opponent / As
+   player / As girlfriend* to put it in a song. A sheet or atlas without a
+   character file still works: its idle and sing animations are matched by
+   their frame names or frame labels.
 5. Press **PLAY**. Allow the camera, point the phone at the floor, and tap
    **Place characters here**. The song starts after the countdown.
 
@@ -37,6 +38,16 @@ In AR you can:
 On devices without AR (for example iPhone and iPad, whose browsers have no
 WebXR AR), the same battle plays in a **3D view** you can orbit.
 
+### Character sizes
+
+Each character has one size (0.2× to 4×), remembered in your browser. The
+song panel, the sprite sheet viewer and the in-game Characters panel all
+change the same value, and so does pinching or scrolling a selected
+character. A character keeps its size in every song, and each character in a
+"Change Character" event keeps its own. The sheet viewer shows how tall that
+is in AR at life size. *Reset positions* keeps sizes; *Normal sizes* sets
+everyone back to 1×.
+
 ### Your files are only read
 
 Mod files are read on your device and never uploaded, changed or deleted.
@@ -51,12 +62,20 @@ your browser supports reopening folders. You can forget it in Settings.
 | Charts | Psych / legacy JSON, V-Slice `-metadata` + `-chart`, Codename `strumLines` |
 | Characters | `characters/*.json` (Psych), `data/characters/*.json` (V-Slice), `data/characters/*.xml` (Codename), base game characters |
 | Sprite sheets | Sparrow `.xml`, Packer `.txt`, TexturePacker `.json` |
+| Texture atlases | Adobe Animate (`Animation.json` + `spritemap*.json/.png`), both the optimized and the full-key format: symbols, frame labels, layers, loop / play once / single frame, tint, brightness, alpha and advanced color effects, rotated pieces, several spritemaps |
 | Audio | `Inst` + `Voices` (single or per character), `.ogg` / `.mp3` / `.wav` |
 | Events | character changes, Play Animation, Hey!, alt animations and alt idles, GF sections |
 
-Not supported yet: Adobe Animate texture atlases (they are listed, but
-marked as unsupported). Lua and HScript scripts are not run. Stages are left
-out on purpose: only the characters appear, standing on your real floor.
+Animate atlas animations are found the way the engines look them up: by
+frame label (V-Slice, Codename), else by symbol name (Psych's
+`addBySymbol`); frame indices count from the label or symbol start. Each
+frame is composited from its pieces once, while the song loads, into
+ordinary textures. On phones, very large atlases are drawn a little smaller
+to fit memory (the Characters panel notes it). Mask layers, filters (blur,
+glow) and blend modes are not applied.
+
+Lua and HScript scripts are not run. Stages are left out on purpose: only the
+characters appear, standing on your real floor.
 
 ## How it looks real
 

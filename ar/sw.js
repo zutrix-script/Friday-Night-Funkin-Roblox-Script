@@ -1,7 +1,7 @@
 // Offline support: caches the app itself (never your mod files, which are
 // read straight from your device). Bump VERSION when the app changes.
 
-const VERSION = 'fnf-ar-v2';
+const VERSION = 'fnf-ar-v3';
 const APP = [
   './',
   './css/app.css',
@@ -13,6 +13,7 @@ const APP = [
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
   './index.html',
+  './js/assets/animate.js',
   './js/assets/animations.js',
   './js/assets/atlas.js',
   './js/assets/character.js',
@@ -23,6 +24,7 @@ const APP = [
   './js/game/battle.js',
   './js/game/conductor.js',
   './js/game/performer.js',
+  './js/game/sizes.js',
   './js/game/timeline.js',
   './js/main.js',
   './js/mods/builtin.js',
