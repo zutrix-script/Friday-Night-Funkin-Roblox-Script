@@ -1,7 +1,7 @@
 // Offline support: caches the app itself (never your mod files, which are
 // read straight from your device). Bump VERSION when the app changes.
 
-const VERSION = 'fnf-ar-v3';
+const VERSION = 'fnf-ar-v4';
 const APP = [
   './',
   './css/app.css',
@@ -56,7 +56,10 @@ const APP = [
   './js/vfs/vfs.js',
   './js/vfs/zip.js',
   './js/xr/ar.js',
+  './js/xr/camera.js',
+  './js/xr/camlight.js',
   './js/xr/gestures.js',
+  './js/xr/motion.js',
   './js/xr/preview.js',
   './manifest.webmanifest',
   './vendor/three/LICENSE',

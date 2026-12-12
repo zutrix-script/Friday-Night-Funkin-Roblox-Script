@@ -6,23 +6,47 @@
 import * as THREE from 'three';
 import { spriteGlobals } from '../render/materials.js';
 
-/** Can this browser start an AR session? */
+/** Can this browser start an AR session? The reason says why not, in plain words. */
 export async function checkARSupport() {
+  const ua = navigator.userAgent;
+  const iOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const android = /Android/i.test(ua);
   if (!window.isSecureContext) {
-    return { ok: false, reason: 'AR needs a secure page (https:// or localhost).' };
+    return { ok: false, reason: 'Full AR needs the page to be opened over https:// (or localhost).' };
   }
   if (!navigator.xr) {
-    return { ok: false, reason: 'This browser has no WebXR. Use Chrome on an ARCore-supported Android phone (with "Google Play Services for AR" installed).' };
+    return {
+      ok: false,
+      reason: iOS ? 'iPhone and iPad browsers don\'t support WebXR AR (Apple hasn\'t added it to Safari).'
+        : android ? 'This browser has no WebXR AR. Open the page in Chrome for full AR.'
+          : 'This browser has no WebXR AR. Full AR works in Chrome on an ARCore Android phone.',
+    };
   }
   try {
     const ok = await navigator.xr.isSessionSupported('immersive-ar');
-    return ok ? { ok: true } : { ok: false, reason: 'This device or browser does not support AR sessions. Use Chrome on an ARCore-supported Android phone, and make sure "Google Play Services for AR" is installed and up to date.' };
+    if (ok) return { ok: true };
+    return {
+      ok: false,
+      reason: android ? 'Chrome can\'t start AR on this phone: it may not support ARCore, or "Google Play Services for AR" is missing or out of date (update it in the Play Store).'
+        : 'This device can\'t start AR sessions. Full AR works in Chrome on an ARCore Android phone.',
+    };
   } catch (err) {
     return { ok: false, reason: `AR check failed: ${err.message || err}` };
   }
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
+
+/** The placement marker: a flat ring on the floor where the characters will stand. */
+export function makeReticle() {
+  const g = new THREE.Group();
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.11, 0.135, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, depthTest: false }));
+  const dot = new THREE.Mesh(new THREE.CircleGeometry(0.025, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xff3fa4, depthTest: false }));
+  const fill = new THREE.Mesh(new THREE.CircleGeometry(0.11, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x31d6ff, transparent: true, opacity: 0.18, depthTest: false }));
+  for (const m of [fill, ring, dot]) { m.renderOrder = 50; g.add(m); }
+  g.matrixAutoUpdate = false;
+  return g;
+}
 
 export class ARMode extends EventTarget {
   /**
@@ -31,6 +55,7 @@ export class ARMode extends EventTarget {
    */
   constructor(world, overlay) {
     super();
+    this.kind = 'ar';
     this.world = world;
     this.overlay = overlay;
     this.session = null;
@@ -41,7 +66,7 @@ export class ARMode extends EventTarget {
     this.anchor = null;
     this.anchorRequest = null;
     this.anchorPaused = false;
-    this.reticle = this.makeReticle();
+    this.reticle = makeReticle();
     this.reticle.visible = false;
     world.scene.add(this.reticle);
     this.hitPose = new THREE.Matrix4();
@@ -55,15 +80,10 @@ export class ARMode extends EventTarget {
     this.onVisibility = this.onVisibility.bind(this);
   }
 
-  makeReticle() {
-    const g = new THREE.Group();
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.11, 0.135, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, depthTest: false }));
-    const dot = new THREE.Mesh(new THREE.CircleGeometry(0.025, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xff3fa4, depthTest: false }));
-    const fill = new THREE.Mesh(new THREE.CircleGeometry(0.11, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x31d6ff, transparent: true, opacity: 0.18, depthTest: false }));
-    for (const m of [fill, ring, dot]) { m.renderOrder = 50; g.add(m); }
-    g.matrixAutoUpdate = false;
-    return g;
-  }
+  /** The camera the user sees through (for picking characters with a tap). */
+  get camera() { return this.world.renderer.xr.getCamera(); }
+
+  get sizeLabel() { return { auto: 'Size: Auto', life: 'Size: Life', table: 'Size: Tabletop' }[this.sizeMode] || 'Size: Auto'; }
 
   setState(s, detail = {}) {
     if (this.state === s && !detail.force) return;

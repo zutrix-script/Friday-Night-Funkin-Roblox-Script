@@ -11,6 +11,7 @@ import { HomeScreen } from './ui/home.js';
 import { Show } from './ui/show.js';
 import { Preview } from './audio/preview.js';
 import { checkARSupport } from './xr/ar.js';
+import { checkCameraSupport } from './xr/camera.js';
 import { toast, modal, forgetIcons } from './ui/common.js';
 import { setIcon } from './ui/icons.js';
 import { World } from './render/world.js';
@@ -31,6 +32,7 @@ const library = new ModLibrary();
 const preview = new Preview();
 preview.volume = 0.8 * (settings.volume ?? 1);
 const ar = { checked: false, ok: false, reason: '' };
+const camera = checkCameraSupport();
 let world = null;
 let previewSong = null;
 
@@ -48,6 +50,9 @@ const home = new HomeScreen(library, {
   stopPreview: () => { preview.stop(); previewSong = null; },
   isPreviewing: (song) => previewSong === song && preview.playingKey === song.id,
   arStatus: () => ar,
+  cameraStatus: () => camera,
+  viewMode: () => settings.viewMode || null,
+  setViewMode: (m) => { settings.viewMode = m; saveSettings(); },
   sizes,
 });
 
@@ -64,9 +69,11 @@ const show = new Show(getWorld, {
 checkARSupport().then((r) => {
   Object.assign(ar, r, { checked: true });
   const pill = $('#ar-status');
-  pill.textContent = r.ok ? 'AR ready' : 'No AR here · 3D view';
-  pill.className = `pill ${r.ok ? 'ok' : 'no'}`;
-  pill.title = r.ok ? 'This device can place the characters in your room.' : r.reason;
+  const cam = camera.ok && camera.phone;
+  pill.textContent = r.ok ? 'AR ready' : cam ? 'Camera mode' : camera.ok ? 'No AR · camera or 3D' : 'No AR here · 3D view';
+  pill.className = `pill ${r.ok || cam ? 'ok' : 'no'}`;
+  pill.title = r.ok ? 'This device can place the characters in your room.'
+    : `${r.reason}${camera.ok ? ' Camera mode shows the characters over your camera and turns with your phone.' : ` ${camera.reason}`}`;
   home.renderDetails();
 });
 
@@ -250,7 +257,7 @@ function play(song, opts) {
     show.begin(song, opts);
   } catch (err) {
     console.error(err);
-    document.body.classList.remove('in-view', 'in-ar');
+    document.body.classList.remove('in-view', 'in-ar', 'in-camera');
     $('#home').hidden = false;
     $('#view-ui').hidden = true;
     show.active = false;

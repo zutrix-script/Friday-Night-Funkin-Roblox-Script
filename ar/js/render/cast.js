@@ -236,6 +236,18 @@ export class Cast {
     return box;
   }
 
+  /** Half the width of the line-up, from its center (meters, before the group scale). */
+  get halfWidth() {
+    let w = 0.5;
+    for (const s of this.slots) {
+      if (s.hidden) continue;
+      let cw = 0;
+      for (const e of s.entries.values()) cw = Math.max(cw, e.actor.widthM);
+      w = Math.max(w, Math.abs(s.group.position.x) + (cw * s.user.scale) / 2);
+    }
+    return w;
+  }
+
   /** Height of the tallest character (meters, before the group scale). */
   get tallest() {
     let h = 0;

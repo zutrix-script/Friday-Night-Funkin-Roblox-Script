@@ -51,6 +51,7 @@ export class World {
     this.lastTime = 0;
     this.onFrame = null; // (dt, frame, camera) => void  (AR / preview controller)
     this.onTick = null;  // (songTime, dt) => void        (HUD)
+    this.passthrough = false; // drawn over a live camera picture (AR or camera mode)
     this.viewSize = new THREE.Vector2(1, 1);
     this.resize = this.resize.bind(this);
     window.addEventListener('resize', this.resize);
@@ -144,7 +145,7 @@ export class World {
     this.lighting.update(dt);
     if (this.scene.environment !== this.lighting.envTexture) this.scene.environment = this.lighting.envTexture;
     spriteGlobals.uTime.value = now / 1000;
-    spriteGlobals.uGrain.value = r.xr.isPresenting ? this.lighting.grainAmount() : 0;
+    spriteGlobals.uGrain.value = r.xr.isPresenting || this.passthrough ? this.lighting.grainAmount() : 0;
     spriteGlobals.uViewSize.value.copy(this.viewSize);
     spriteGlobals.uOccOn.value = this.occlusion.active ? 1 : 0;
 
