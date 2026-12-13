@@ -326,11 +326,11 @@ export class HomeScreen {
     }, label, h('span', { class: 'm-sub' }, sub));
     const modes = h('div', { class: 'modes has-sub', role: 'group', 'aria-label': 'View mode' },
       modeBtn('ar', 'Full AR', 'tracks your room', ar.ok, ar.reason),
-      modeBtn('camera', 'Camera', 'turns with phone', cam.ok, cam.reason),
+      modeBtn('camera', 'Camera', 'follows the floor', cam.ok, cam.reason),
       modeBtn('preview', '3D view', 'no camera', true, ''));
     const about = {
       ar: 'The characters stand on your real floor and stay put while you walk around them.',
-      camera: 'Your camera with the characters on the floor in front of you. The view turns with your phone; walking isn\'t tracked (drag to move them).',
+      camera: 'Your camera with the characters on your floor: walk around them. The app follows your steps by watching the floor, so it works best on a floor with some pattern, in good light.',
       preview: 'Just the characters, no camera: drag to look around.',
     }[mode];
     box.append(h('div', null, h('div', { class: 'd-label' }, 'Watch in'), modes,

@@ -103,8 +103,9 @@ export class Show {
         this.ar = new ARMode(world, this.ui);
         this.ar.sizeMode = st.sizeMode || 'auto';
       } else {
-        this.ar = new CameraMode(world, { preset: st.cameraPreset, height: st.cameraHeight, fov: st.cameraFov });
+        this.ar = new CameraMode(world, { preset: st.cameraPreset, height: st.cameraHeight, fov: st.cameraFov, track: st.cameraTrack !== false, delay: st.cameraDelay });
         this.ar.addEventListener('motion', (e) => this.onMotion(e.detail));
+        this.ar.addEventListener('tracking', () => this.onTracking());
         this.ar.addEventListener('lost', (e) => {
           this.pause();
           this.showError({ title: 'The camera stopped', message: e.detail, detail: 'You can watch the battle in the 3D view instead, or go back and press PLAY again.' }, true);
@@ -238,6 +239,8 @@ export class Show {
 
   onARState(state) {
     const hint = $('#hud-hint');
+    delete hint.dataset.kind;
+    clearTimeout(this.trackTimer);
     const ready = !!this.battle && !!this.world.cast.slots.length;
     const camera = this.ar?.kind === 'camera';
     $('#placebar').hidden = !(state === 'placing' && ready);
@@ -257,13 +260,34 @@ export class Show {
       $('#transport').hidden = !this.battle;
       if (camera && !this.cameraTipShown) {
         this.cameraTipShown = true;
-        const sideways = this.ar.crowded && innerHeight > innerWidth ? ' Hold it sideways to see everyone.' : '';
-        toast(this.ar.motion.tracking
-          ? `Turn your phone to look around.${sideways} Walking isn't tracked here: drag the floor to move everyone.`
-          : `Drag the floor to move everyone, pinch to resize.${sideways}`, '', 7000);
+        const sideways = this.ar.crowded && innerHeight > innerWidth ? ' Hold the phone sideways to see everyone.' : '';
+        toast(!this.ar.motion.tracking ? `Drag the floor to move everyone, pinch to resize.${sideways}`
+          : this.ar.track ? `Walk around them! Move smoothly and keep some floor in view.${sideways}`
+            : `Turn your phone to look around.${sideways} Drag the floor to move everyone.`, '', 7000);
       }
+      this.onTracking();
       if (this.battle && !this.started) this.startSong();
     }
+  }
+
+  /** Camera mode: the floor tracking got sure or unsure of where you are. */
+  onTracking() {
+    clearTimeout(this.trackTimer);
+    const cam = this.ar?.kind === 'camera' ? this.ar : null;
+    const hint = $('#hud-hint');
+    const lost = cam && cam.state === 'placed' && cam.walking === 'weak';
+    if (!lost) {
+      if (hint.dataset.kind === 'tracking') { hint.hidden = true; delete hint.dataset.kind; }
+    } else {
+      // only if it stays lost for a moment (a quick swing of the phone is fine)
+      this.trackTimer = setTimeout(() => {
+        if (!this.ar || this.ar.walking !== 'weak' || this.ar.state !== 'placed') return;
+        hint.hidden = false;
+        hint.dataset.kind = 'tracking';
+        hint.textContent = 'Point at the floor: it needs a little pattern and light to follow your steps';
+      }, 1500);
+    }
+    if (this.panel === 'light') this.refreshPanel();
   }
 
   /** Camera mode: the phone's motion sensors answered. */
@@ -525,8 +549,13 @@ export class Show {
     if (cam) {
       const st = this.o.settings;
       const motion = { tracking: cam.motion.source === 'sensor' ? 'Gyroscope' : 'Motion sensor', starting: 'Starting…', denied: 'Not allowed', unavailable: 'No sensor (view is fixed)', off: 'Off' }[cam.motion.state] || cam.motion.state;
+      const f = cam.follower;
+      const walking = !cam.track ? 'Off'
+        : !cam.motion.tracking ? 'Needs the motion sensor'
+          : { ok: `Followed (${f.inliers} floor points)`, weak: 'Lost: point at the floor', starting: 'Starting…', off: 'Off' }[cam.walking] || cam.walking;
       add(box, h('h4', null, 'Camera'),
-        h('div', { class: 'kv' }, h('b', null, 'Turning'), h('span', null, motion), h('b', null, 'Walking'), h('span', null, 'Not tracked (needs full AR)')),
+        h('div', { class: 'kv' }, h('b', null, 'Turning'), h('span', null, motion), h('b', null, 'Walking'), h('span', null, walking)),
+        toggle('Follow my steps', cam.track, (v) => { cam.setTracking(v); st.cameraTrack = v; this.o.saveSettings(); this.refreshPanel(); }),
         h('div', { class: 'prow stack' }, h('span', null, 'Where you hold the phone'), h('div', { class: 'modes small', role: 'group', 'aria-label': 'Where you hold the phone' },
           ...PRESET_ORDER.map((p) => h('button', { type: 'button', 'aria-pressed': String(cam.preset === p && !cam.customHeight), onclick: () => {
             cam.setPreset(p); st.cameraPreset = p; delete st.cameraHeight; this.o.saveSettings();
@@ -534,7 +563,8 @@ export class Show {
           } }, CAMERA_PRESETS[p].label)))),
         slider('Phone height', 0.1, 2.2, 0.05, cam.height, (v) => `${v.toFixed(2)} m`, (v) => { cam.setHeight(v); st.cameraHeight = cam.customHeight; this.o.saveSettings(); }),
         slider('Camera angle', 40, 100, 1, cam.fov, (v) => `${Math.round(v)}°`, (v) => { cam.setFov(v); st.cameraFov = v === DEFAULT_FOV ? undefined : v; this.o.saveSettings(); }),
-        h('p', { class: 'note' }, 'Phone height is how high you hold the phone above the floor or table the characters stand on: it sets how far away they look. If they seem to slide when you turn the phone, adjust the camera angle.'));
+        slider('Camera delay', 0, 200, 5, Math.round(cam.renderDelay), (v) => `${v} ms`, (v) => { cam.delay = v; st.cameraDelay = v; this.o.saveSettings(); }),
+        h('p', { class: 'note' }, 'Phone height is how high you hold the phone above the floor or table the characters stand on: it sets their size and distance. If they slide when you turn the phone slowly, adjust the camera angle; if they wobble when you turn it quickly, the camera delay.'));
     }
 
     add(box, h('h4', null, 'Look'),
@@ -562,6 +592,7 @@ export class Show {
   async exit(fromSessionEnd = false, keepWorld = false) {
     if (!this.active) return;
     this.active = false;
+    clearTimeout(this.trackTimer);
     this.abort?.abort();
     this.closePanel();
     this.gestures?.dispose();

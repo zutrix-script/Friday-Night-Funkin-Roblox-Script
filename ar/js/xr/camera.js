@@ -1,9 +1,10 @@
 // Camera mode: for phones without WebXR AR (iPhone, Android phones without
-// ARCore, browsers without WebXR). The live rear camera fills the screen and
-// the 3D camera turns with the phone (gyroscope), so the characters stay
-// where you put them while you look around. The floor isn't detected: it is
-// assumed to be your phone's height below the phone (standing, sitting, or
-// a table you hold the phone over), and walking isn't tracked.
+// ARCore, browsers without WebXR). The live rear camera fills the screen; the
+// 3D camera turns with the phone (gyroscope) and follows your steps by
+// watching the floor in the picture (floortrack.js), so the characters stay
+// where you put them while you walk around them. The floor's height isn't
+// measured: it is assumed to be your phone's height below the phone
+// (standing, sitting, or a table you hold the phone over).
 //
 // Same interface as ARMode (states, events, place/replace), so the HUD
 // works the same in both.
@@ -13,6 +14,7 @@ import { spriteGlobals } from '../render/materials.js';
 import { makeReticle } from './ar.js';
 import { OrientationTracker } from './motion.js';
 import { RoomLightEstimator, coverCrop, coverFov } from './camlight.js';
+import { FloorFollower } from './floortrack.js';
 
 /** Can this browser show the camera behind the characters? (phone: a touch device, where it's the default) */
 export function checkCameraSupport() {
@@ -44,7 +46,7 @@ const LOOK_DOWN = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0
 export class CameraMode extends EventTarget {
   /**
    * @param {import('../render/world.js').World} world
-   * @param {{preset?:string, height?:number|null, fov?:number}} [o]
+   * @param {{preset?:string, height?:number|null, fov?:number, track?:boolean, delay?:number|null}} [o]
    */
   constructor(world, o = {}) {
     super();
@@ -54,8 +56,14 @@ export class CameraMode extends EventTarget {
     this.preset = CAMERA_PRESETS[o.preset] ? o.preset : 'stand';
     this.customHeight = o.height || null; // metres, set with the slider
     this.fov = o.fov || DEFAULT_FOV;
+    this.track = o.track !== false;    // follow your steps (floor tracking)
+    this.delay = o.delay ?? null;      // ms the picture is behind the gyroscope (null: measured)
     this.features = { domOverlay: true, anchors: false, light: true, depth: false, camera: true };
     this.motion = new OrientationTracker();
+    this.follower = new FloorFollower();
+    this.follower.addEventListener('state', (e) => this.dispatchEvent(new CustomEvent('tracking', { detail: e.detail })));
+    this.pos = new THREE.Vector3(0, this.height, 0); // where the phone is (the 3D camera)
+    this.appliedHeight = this.height;
     this.light = new RoomLightEstimator();
     this.stream = null;
     this.video = null;
@@ -132,7 +140,9 @@ export class CameraMode extends EventTarget {
     const w = this.world;
     const cam = w.camera;
     this.saved = { fov: cam.fov, pos: cam.position.clone(), quat: cam.quaternion.clone(), near: cam.near };
-    cam.position.set(0, this.height, 0);
+    this.pos.set(0, this.height, 0);
+    this.appliedHeight = this.height;
+    cam.position.copy(this.pos);
     cam.quaternion.copy(LOOK_DOWN);
     cam.near = 0.05;
     this.fitKey = '';
@@ -144,8 +154,36 @@ export class CameraMode extends EventTarget {
     this.light.reset();
     w.onFrame = (dt) => this.frame(dt);
     document.addEventListener('visibilitychange', this.onVisibility);
+    if (this.track) this.startFollowing();
     this.setState('scanning');
     return this.features;
+  }
+
+  /** Follow your steps from the camera picture (needs the gyroscope for the rotation). */
+  startFollowing() {
+    if (!this.video) return;
+    this.follower.start(this.video, {
+      fov: this.fov,
+      position: this.pos.toArray(),
+      rotationAt: (t) => (this.motion.tracking ? this.motion.rotationAt(t) : null),
+    });
+  }
+
+  /** Turn following your steps on or off. */
+  setTracking(on) {
+    this.track = !!on;
+    if (!this.stream) return;
+    if (on && !this.follower.running) this.startFollowing();
+    else if (!on) { this.follower.stop(); this.dispatchEvent(new CustomEvent('tracking', { detail: 'off' })); }
+  }
+
+  /** Is the camera following your steps right now? */
+  get walking() { return this.follower.running ? this.follower.state : 'off'; }
+
+  /** ms the picture on screen is behind the gyroscope: the 3D view is drawn with the rotation from then. */
+  get renderDelay() {
+    if (this.delay != null) return this.delay;
+    return THREE.MathUtils.clamp(this.follower.lag - 16, 0, 200);
   }
 
   async end() {
@@ -158,6 +196,7 @@ export class CameraMode extends EventTarget {
 
   cleanup() {
     this.motion.stop();
+    this.follower.stop();
     document.removeEventListener('visibilitychange', this.onVisibility);
     if (this.stream) {
       for (const t of this.stream.getVideoTracks()) t.removeEventListener('ended', this.onTrackEnded);
@@ -197,8 +236,25 @@ export class CameraMode extends EventTarget {
     this.applyHeight();
   }
 
+  /**
+   * The phone height sets the scale of everything seen through the camera:
+   * scale the floor map, the phone's position and where the characters stand
+   * with it, so they stay on the same spot of the picture at the new size.
+   */
   applyHeight() {
-    this.camera.position.y = this.height;
+    const k = this.height / this.appliedHeight;
+    this.appliedHeight = this.height;
+    if (Math.abs(k - 1) > 1e-6) {
+      this.pos.multiplyScalar(k);
+      this.camera.position.copy(this.pos);
+      this.follower.rescale(k);
+      if (this.state === 'placed') {
+        const root = this.world.cast.root;
+        root.position.x *= k;
+        root.position.z *= k;
+        root.updateMatrixWorld(true);
+      }
+    }
     if (this.state === 'placed') this.world.cast.setScale(this.autoScale());
   }
 
@@ -206,6 +262,7 @@ export class CameraMode extends EventTarget {
     this.fov = THREE.MathUtils.clamp(deg, 30, 120);
     this.fitKey = '';
     this.fit();
+    this.follower.setFov(this.fov);
   }
 
   /** Match the 3D camera's field of view to the picture on screen. */
@@ -224,7 +281,6 @@ export class CameraMode extends EventTarget {
     cam.updateProjectionMatrix();
   }
 
-  /** Back to placing, to put the characters somewhere else. */
   /** Is the line-up wider than the picture where it stands? (portrait phones: hold it sideways) */
   get crowded() {
     const root = this.world.cast.root.position;
@@ -232,6 +288,7 @@ export class CameraMode extends EventTarget {
     return this.fitDistance() > d * 1.1;
   }
 
+  /** Back to placing, to put the characters somewhere else. */
   replace() {
     if (!this.stream) return;
     this.setState(this.lastHitTime ? 'placing' : 'scanning', { force: true });
@@ -298,11 +355,21 @@ export class CameraMode extends EventTarget {
     const cam = this.camera;
     const cast = this.world.cast;
     this.fit();
+    const f = this.follower;
+    f.poll();
     if (this.motion.tracking) {
-      const q = this.motion.quaternion;
+      // the rotation when the picture on screen was taken, heading drift taken out
+      const q = f.correct(this.motion.rotationAt(performance.now() - this.renderDelay));
       cam.quaternion.set(q[0], q[1], q[2], q[3]);
     }
-    cam.position.set(0, this.height, 0);
+    // the phone's position: from the floor tracking while it's sure, else where it was last
+    if (f.running && f.state === 'ok' && f.position) {
+      const k = 1 - Math.exp(-dt / 0.05);
+      this.pos.x += (f.position[0] - this.pos.x) * k;
+      this.pos.y += (f.position[1] - this.pos.y) * k;
+      this.pos.z += (f.position[2] - this.pos.z) * k;
+    }
+    cam.position.copy(this.pos);
     cam.updateMatrixWorld(true);
 
     if (this.state === 'scanning' || this.state === 'placing') {

@@ -28,6 +28,22 @@ export function qnormalize(q) {
   return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
 }
 
+/** Spherical interpolation from a to b. */
+export function qslerp(a, b, t) {
+  let [bx, by, bz, bw] = b;
+  let cos = a[0] * bx + a[1] * by + a[2] * bz + a[3] * bw;
+  if (cos < 0) { cos = -cos; bx = -bx; by = -by; bz = -bz; bw = -bw; }
+  let ka = 1 - t;
+  let kb = t;
+  if (cos < 0.9995) {
+    const ang = Math.acos(cos);
+    const s = Math.sin(ang);
+    ka = Math.sin((1 - t) * ang) / s;
+    kb = Math.sin(t * ang) / s;
+  }
+  return qnormalize([a[0] * ka + bx * kb, a[1] * ka + by * kb, a[2] * ka + bz * kb, a[3] * ka + bw * kb]);
+}
+
 /** Rotate vector v by unit quaternion q. */
 export function qrotate(q, v) {
   const [x, y, z, w] = q;
@@ -119,6 +135,7 @@ export class OrientationTracker extends EventTarget {
     this.onEvent = this.onEvent.bind(this);
     this.listening = false;
     this.timer = 0;
+    this.history = []; // recent readings {t, q}, to look up the rotation at a camera frame's time
     this.runId = 0;
     this.permission = Promise.resolve('granted');
   }
@@ -172,7 +189,7 @@ export class OrientationTracker extends EventTarget {
     };
     sensor.addEventListener('reading', () => {
       if (this.sensor !== sensor || !sensor.quaternion) return;
-      this.quaternion = sensorToQuaternion(sensor.quaternion);
+      this.record(sensorToQuaternion(sensor.quaternion), sensor.timestamp);
       this.gotReading();
     });
     sensor.addEventListener('error', fail);
@@ -195,8 +212,32 @@ export class OrientationTracker extends EventTarget {
 
   onEvent(e) {
     if (e.alpha == null && e.beta == null && e.gamma == null) return; // no sensor behind the event
-    this.quaternion = orientationToQuaternion(e.alpha || 0, e.beta || 0, e.gamma || 0, screenAngle());
+    this.record(orientationToQuaternion(e.alpha || 0, e.beta || 0, e.gamma || 0, screenAngle()), e.timeStamp);
     this.gotReading();
+  }
+
+  record(q, stamp) {
+    const now = performance.now();
+    // reading times are on the page clock in current browsers; otherwise use "now"
+    const t = typeof stamp === 'number' && Math.abs(stamp - now) < 500 ? stamp : now;
+    this.quaternion = q;
+    const h = this.history;
+    if (h.length && t <= h[h.length - 1].t) h[h.length - 1] = { t: h[h.length - 1].t, q };
+    else h.push({ t, q });
+    while (h.length > 2 && h[0].t < t - 1000) h.shift();
+  }
+
+  /** The rotation at time t (ms, page clock), from the recent readings. */
+  rotationAt(t) {
+    const h = this.history;
+    if (!h.length) return this.quaternion;
+    if (t >= h[h.length - 1].t) return h[h.length - 1].q;
+    if (t <= h[0].t) return h[0].q;
+    let i = h.length - 1;
+    while (i > 0 && h[i - 1].t > t) i--;
+    const a = h[i - 1];
+    const b = h[i];
+    return qslerp(a.q, b.q, (t - a.t) / Math.max(1e-6, b.t - a.t));
   }
 
   gotReading() {
@@ -225,5 +266,6 @@ export class OrientationTracker extends EventTarget {
     this.state = 'off';
     this.source = 'none';
     this.readings = 0;
+    this.history = [];
   }
 }

@@ -8,7 +8,7 @@ sprites, animations and charts.
 It is a web app (WebXR, three.js) and needs no install or build step. On
 Android phones with ARCore, Chrome runs it in full AR. Every other phone
 (iPhone included) gets **camera mode**: the same battle over your live
-camera.
+camera, and you can walk around the characters.
 
 ## Using it
 
@@ -45,9 +45,22 @@ In AR you can:
 iPhone and iPad browsers have no WebXR AR. Neither do Android phones without
 ARCore or browsers other than Chrome. On these, **Camera** mode shows the
 live rear camera with the characters standing on the floor in front of you.
-The view turns with your phone (gyroscope) and the characters stay where you
-put them, but walking isn't tracked: drag the floor to bring them closer.
-The home screen says why full AR isn't available on your phone.
+The view turns with your phone (gyroscope), and the characters stay where you
+put them as you walk around them, like a world filter in a camera app. The
+home screen says why full AR isn't available on your phone.
+
+* **Walking** is followed by watching the floor in the camera picture: the
+  app tracks small spots of texture on the floor from frame to frame and
+  works out how far the phone moved (the gyroscope gives the turning). It
+  works best on a floor with some pattern (wood, tiles, a rug, carpet) in
+  good light, moving smoothly with some floor in view. A plain white floor,
+  darkness or a fast swing can lose it. The view then only turns until the
+  floor is found again, and a hint says to point at the floor. Like any tracking from one camera it drifts a little over long
+  walks: tap **Move characters** to put them back.
+* The Light panel shows whether walking is being followed. **Follow my
+  steps** turns it off (the view then only turns), and **Camera delay**
+  sets how far the camera picture is behind the gyroscope (measured by
+  default) if the characters wobble when you turn quickly.
 
 * The floor isn't detected. It is assumed to be the phone's height below
   the phone. **Size** in the placing bar switches between *Floor ·
@@ -62,7 +75,8 @@ The home screen says why full AR isn't available on your phone.
   app learns where the room is bright, then lights and shadows the
   characters to match.
 * On iPhone, allow **Motion & Orientation Access** when asked. Without it,
-  the camera still works but the view doesn't turn.
+  the camera still works but the view doesn't turn and walking isn't
+  followed. The page must be opened over `https://`.
 
 The **3D view** shows only the characters over a plain backdrop, with no
 camera. You can orbit around them.
@@ -111,7 +125,12 @@ characters appear, standing on your real floor.
 * **Placement.** WebXR hit testing finds the floor. Anchors keep the
   characters fixed in the room. In camera mode, the gyroscope turns the 3D
   camera and its field of view is matched to the camera picture, so the
-  characters stay on the floor as you look around.
+  characters stay on the floor as you look around. The phone's position
+  comes from floor tracking: corners found on the floor are followed with
+  pyramidal Lucas-Kanade optical flow in a worker, and the camera position
+  is solved from them with the gyroscope's rotation (RANSAC, then a least
+  squares refinement). The scale comes from the phone's height above the
+  floor.
 * **Light.** ARCore light estimation measures the room's light: its
   direction, intensity and color (spherical harmonics). It also lights the
   characters and supplies a reflection map where the phone supports it.
@@ -145,9 +164,9 @@ The app is static files, but the camera and WebXR need HTTPS (or
 python3 tests/fixtures/make_fixture.py /tmp/fnf-fixture   # needs Pillow + ffmpeg
 export FNF_FIXTURE=/tmp/fnf-fixture
 
-node --test tests/unit/*.test.mjs           # mod formats, zip reader, charts, performers, sprite sheets, camera math
+node --test tests/unit/*.test.mjs           # mod formats, zip reader, charts, performers, sprite sheets, camera math, floor tracking
 node tests/e2e/preview.e2e.mjs [shots/]     # Chromium + Playwright: songs, sheets, 3D view battle
-node tests/e2e/camera.e2e.mjs [shots/]      # camera mode on an emulated Android phone: fake camera, virtual gyroscope
+node tests/e2e/camera.e2e.mjs [shots/]      # camera mode on an emulated phone: fake camera (a room, and a walk through it), virtual gyroscope
 
 # AR, with an emulated device (Meta's IWER + its synthetic environment):
 npm install --no-save iwer @iwer/sem

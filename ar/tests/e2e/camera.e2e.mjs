@@ -9,7 +9,11 @@
 // the video and the phone's tilt (characters land on the picture's floor),
 // they stay put when the phone turns, the light is estimated from the
 // picture, the presets and sliders work, exiting closes the camera, and a
-// refused camera offers the 3D view.
+// refused camera offers the 3D view. Those runs use a still picture, so they
+// turn off following your steps (a still picture while the phone turns can't
+// happen). A last run plays a video of the room filmed while walking side to
+// side and checks that the 3D camera walks with it and the characters stay on
+// their spot.
 //
 //   node tests/e2e/camera.e2e.mjs [screenshot-dir]
 
@@ -21,7 +25,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { serve } from './serve.mjs';
 import { fixtureDir } from '../helpers.mjs';
-import { writeRoomVideo, ROOM_POSE } from './roomvideo.mjs';
+import { writeRoomVideo, writeWalkVideo, ROOM_POSE, WALK } from './roomvideo.mjs';
 
 const require = createRequire(import.meta.url);
 let playwright;
@@ -33,6 +37,7 @@ const shots = process.argv[2] || null;
 if (shots) fs.mkdirSync(shots, { recursive: true });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fnf-cam-'));
 const video = writeRoomVideo(path.join(tmp, 'room.y4m'));
+const walkVideo = writeWalkVideo(path.join(tmp, 'walk.y4m'));
 
 const PHONE = {
   viewport: { width: 390, height: 844 },
@@ -78,6 +83,11 @@ async function openSong(page, name = 'Rap Test') {
   await page.waitForSelector('.castcard select');
 }
 
+// still picture: no step following (unless a test turns it on)
+const stillPicture = (ctx) => ctx.addInitScript(() => {
+  if (!localStorage.getItem('fnf-ar-settings')) localStorage.setItem('fnf-ar-settings', JSON.stringify({ cameraTrack: false }));
+});
+
 const state = (page) => page.evaluate(() => {
   const { world, show } = window.fnfAR;
   const cam = world.camera;
@@ -97,6 +107,7 @@ try {
   // ------------------------------------------------------------ gyroscope (sensor) run
   const ctx = await browser.newContext(PHONE);
   await ctx.grantPermissions(['camera', 'accelerometer', 'gyroscope']);
+  await stillPicture(ctx);
   const page = await ctx.newPage();
   watch(page);
   const cdp = await ctx.newCDPSession(page);
@@ -158,7 +169,7 @@ try {
   });
   assert.ok(light.dir[0] < -0.05 && light.dir[2] < -0.3 && light.dir[1] > 0.3, `light from the window (${light.dir})`);
   assert.equal(light.grain, true, 'camera grain on the sprites');
-  assert.match(await page.locator('.toast').last().textContent(), /Hold it sideways to see everyone/);
+  assert.match(await page.locator('.toast').last().textContent(), /Hold the phone sideways to see everyone/);
   await page.waitForTimeout(1500); // let the light settle
   if (shots) await page.screenshot({ path: path.join(shots, 'camera-2-battle.png') });
 
@@ -211,7 +222,7 @@ try {
   // 7. the light panel has the camera settings
   await page.locator('#hud-light').click();
   await page.waitForSelector('#panel:not([hidden]) h4:text("Camera")');
-  assert.match(await page.locator('#panel').textContent(), /TurningGyroscope/);
+  assert.match(await page.locator('#panel').textContent(), /TurningGyroscope.*WalkingOff/s);
   const height = page.locator('#panel input[aria-label="Phone height"]');
   await height.evaluate((el) => { el.value = '1.25'; el.dispatchEvent(new Event('input', { bubbles: true })); });
   await frames(page, 2);
@@ -243,6 +254,7 @@ try {
   const ctx2 = await browser.newContext(PHONE);
   await ctx2.grantPermissions(['camera', 'accelerometer', 'gyroscope']);
   await ctx2.addInitScript(() => { delete window.RelativeOrientationSensor; });
+  await stillPicture(ctx2);
   const page2 = await ctx2.newPage();
   watch(page2);
   const cdp2 = await ctx2.newCDPSession(page2);
@@ -264,6 +276,7 @@ try {
   // ------------------------------------------------------------ motion refused, then camera refused
   const ctx3 = await browser.newContext(PHONE);
   await ctx3.grantPermissions(['camera']); // no motion sensor permission: the prompt says no
+  await stillPicture(ctx3);
   const page3 = await ctx3.newPage();
   watch(page3);
   await openSong(page3);
@@ -289,6 +302,8 @@ try {
   await page3.locator('#hud-exit').click();
   await ctx3.close();
 
+  await walkingRun();
+
   const real = errors.filter((e) => !/favicon|service worker|serviceWorker/i.test(e));
   assert.deepEqual(real, [], 'no errors in the page');
   console.log('camera e2e: all checks passed');
@@ -296,4 +311,94 @@ try {
   await browser.close();
   server.close();
   fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+// ------------------------------------------------------------ walking run
+// The fake camera plays the room filmed while walking 0.4 m left and right of
+// the start, every 4 seconds, holding the phone still (the gyroscope doesn't
+// change). Following the floor, the 3D camera must walk the same way, at the
+// right scale, and the characters must stay on their spot.
+async function walkingRun() {
+  const browser2 = await playwright.chromium.launch({
+    args: ['--autoplay-policy=no-user-gesture-required', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+      '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-video-capture=${walkVideo}`],
+  });
+  try {
+    const ctx = await browser2.newContext(PHONE);
+    await ctx.grantPermissions(['camera', 'accelerometer', 'gyroscope']);
+    const page = await ctx.newPage();
+    watch(page);
+    const cdp = await ctx.newCDPSession(page);
+    await cdp.send('Emulation.setSensorOverrideEnabled', { enabled: true, type: 'relative-orientation' });
+    await cdp.send('Emulation.setSensorOverrideReadings', { type: 'relative-orientation', reading: { quaternion: phoneQuat(TILT) } });
+
+    await openSong(page);
+    await page.locator('.btn.play').click();
+    await page.waitForFunction(() => window.fnfAR.show.ar?.state === 'placing' && window.fnfAR.world.cast.slots.length === 3, null, { timeout: 30000 });
+    assert.deepEqual((await state(page)).video.slice(0, 2), [WALK.width, WALK.height]);
+    // the floor is found and followed
+    await page.waitForFunction(() => window.fnfAR.show.ar.walking === 'ok', null, { timeout: 20000 });
+    await page.locator('#touch-layer').click({ position: { x: 195, y: 600 } });
+    await page.waitForFunction(() => window.fnfAR.show.ar.state === 'placed' && window.fnfAR.show.started, null, { timeout: 10000 });
+    assert.match(await page.locator('.toast').last().textContent(), /Walk around them!/);
+
+    // watch the camera for 6 seconds (one and a half walks)
+    const samples = await page.evaluate(() => new Promise((resolve) => {
+      const { world, show } = window.fnfAR;
+      const out = [];
+      const t0 = performance.now();
+      const id = setInterval(() => {
+        const f = show.ar.follower;
+        out.push({ t: (performance.now() - t0) / 1000, pos: world.camera.position.toArray(), root: world.cast.root.position.toArray(),
+          state: f.state, inliers: f.inliers, yawFix: f.yawFix });
+        if (out.length >= 60) { clearInterval(id); resolve(out); }
+      }, 100);
+    }));
+    const ok = samples.filter((s) => s.state === 'ok').length / samples.length;
+    const xs = samples.map((s) => s.pos[0]);
+    const ys = samples.map((s) => s.pos[1]);
+    const zs = samples.map((s) => s.pos[2]);
+    const range = (a) => Math.max(...a) - Math.min(...a);
+    // fit x = c + a sin(wt) + b cos(wt): the walk is a sine of 0.4 m every 4 s, started at an unknown moment
+    const w = (2 * Math.PI) / WALK.seconds;
+    const fit = (() => {
+      const rows = samples.map((s) => [1, Math.sin(w * s.t), Math.cos(w * s.t)]);
+      const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+      const B = [0, 0, 0];
+      rows.forEach((r, i) => { for (let a = 0; a < 3; a++) { B[a] += r[a] * xs[i]; for (let b = 0; b < 3; b++) A[a][b] += r[a] * r[b]; } });
+      // 3x3 solve (Cramer)
+      const det = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+      const D = det(A);
+      const c = [0, 1, 2].map((k) => det(A.map((row, i) => row.map((v, j) => (j === k ? B[i] : v)))) / D);
+      const rms = Math.sqrt(rows.reduce((e, r, i) => e + (r[0] * c[0] + r[1] * c[1] + r[2] * c[2] - xs[i]) ** 2, 0) / rows.length);
+      return { amplitude: Math.hypot(c[1], c[2]), rms };
+    })();
+    const info = `followed ${(ok * 100).toFixed(0)}%, x range ${range(xs).toFixed(3)}, amplitude ${fit.amplitude.toFixed(3)} (rms ${fit.rms.toFixed(3)}), y ${Math.min(...ys).toFixed(3)}..${Math.max(...ys).toFixed(3)}, z range ${range(zs).toFixed(3)}, yaw fix ${(samples.at(-1).yawFix * 180 / Math.PI).toFixed(2)} deg, points ${samples.at(-1).inliers}`;
+    console.log(`walking: ${info}`);
+    assert.ok(ok >= 0.8, `followed most of the time (${info})`);
+    assert.ok(Math.abs(fit.amplitude - WALK.amplitude) < 0.1, `walks as far as the video (${info})`);
+    assert.ok(fit.rms < 0.08, `in step with the video (${info})`);
+    assert.ok(Math.min(...ys) > ROOM_POSE.height - 0.1 && Math.max(...ys) < ROOM_POSE.height + 0.1, `phone height kept (${info})`);
+    assert.ok(range(zs) < 0.2, `no walking forward or back (${info})`);
+    assert.ok(samples.every((s) => Math.abs(s.yawFix) < DEG), `no heading drift (${info})`);
+    assert.ok(samples.every((s) => s.root.every((v, i) => v === samples[0].root[i])), 'the characters stay on their spot');
+    if (shots) await page.screenshot({ path: path.join(shots, 'camera-6-walking.png') });
+
+    await page.locator('#hud-light').click();
+    await page.waitForSelector('#panel:not([hidden]) h4:text("Camera")');
+    assert.match(await page.locator('#panel').textContent(), /WalkingFollowed \(\d+ floor points\)/);
+    // turning following off keeps the camera where it is
+    await page.locator('#panel input[aria-label="Follow my steps"]').evaluate((el) => { el.checked = false; el.dispatchEvent(new Event('change', { bubbles: true })); });
+    assert.equal(await page.evaluate(() => window.fnfAR.show.ar.walking), 'off');
+    const p1 = await page.evaluate(() => window.fnfAR.world.camera.position.toArray());
+    await page.waitForTimeout(800);
+    assert.deepEqual(await page.evaluate(() => window.fnfAR.world.camera.position.toArray()), p1);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('fnf-ar-settings')).cameraTrack), false);
+    await page.locator('#hud-light').click();
+    await page.locator('#hud-exit').click();
+    await page.waitForSelector('#home:not([hidden]) .song');
+    await ctx.close();
+  } finally {
+    await browser2.close();
+  }
 }
