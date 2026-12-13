@@ -4,18 +4,20 @@
 // `this.ar` is the camera-based controller: ARMode (WebXR, room tracking)
 // or CameraMode (live camera + gyroscope, for phones without WebXR AR).
 
-import { $, h, add, clear, formatTime } from '../util/dom.js';
+import { $, h, add, clear, formatTime, formatBytes } from '../util/dom.js';
 import { prepareBattle, SIDE_LABEL } from '../game/battle.js';
 import { audioContext } from '../audio/player.js';
 import { ARMode } from '../xr/ar.js';
 import { CameraMode, PRESET_ORDER, CAMERA_PRESETS, DEFAULT_FOV } from '../xr/camera.js';
+import { browserKind, OPEN_IN_BROWSER } from '../util/browser.js';
 import { PreviewMode } from '../xr/preview.js';
 import { CastGestures } from '../xr/gestures.js';
 import { LoadError } from '../mods/model.js';
 import { ENGINE_LABEL } from '../mods/library.js';
 import { setIcon } from './icons.js';
-import { fillIcon, toast, sizeControl } from './common.js';
+import { fillIcon, toast, modal, sizeControl } from './common.js';
 import { sizeKey } from '../game/sizes.js';
+import { Recorder, recordingSupport, videoExtension, MAX_SECONDS } from './recorder.js';
 
 export class Show {
   /**
@@ -42,11 +44,17 @@ export class Show {
     $('#hud-light').addEventListener('click', () => this.togglePanel('light'));
     $('#hud-place').addEventListener('click', () => this.place());
     $('#hud-size').addEventListener('click', () => this.cycleSize());
+    $('#hud-rec').addEventListener('click', () => this.toggleRecord());
     const seek = $('#hud-seek');
     seek.addEventListener('input', () => { this.seeking = true; this.showTime(this.seekValue()); });
     seek.addEventListener('change', () => { this.seeking = false; this.seekTo(this.seekValue()); });
     $('#touch-layer').addEventListener('click', () => { if (this.ar && this.ar.state === 'placing') this.place(); });
-    document.addEventListener('visibilitychange', () => { if (document.hidden && this.audio?.playing) this.pause(); });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) return;
+      // the page stops drawing in the background: end the video there
+      if (this.recorder?.recording) this.stopRecording();
+      if (this.audio?.playing) this.pause();
+    });
   }
 
   get audio() { return this.battle?.audio || null; }
@@ -73,6 +81,9 @@ export class Show {
     this.lastShown = null;
     this.lastCountdown = null;
     audioContext(); // unlock audio inside the tap
+    this.motionTries = 0;
+    this.motionPending = false;
+    this.updateRecButton();
 
     const world = this.getWorld();
     this.world = world;
@@ -158,6 +169,7 @@ export class Show {
       if (!this.active || this.arFailed) { battle.dispose(); return; }
       this.battle = battle;
       battle.audio.userOffset = this.o.settings.offset || 0;
+      this.updateRecButton();
       battle.audio.setVolume(this.o.settings.volume ?? 1);
       battle.audio.addEventListener('ended', () => this.onEnded());
       await world.build(battle, (label, f) => this.setLoading(null, label, 0.9 + f * 0.1), {
@@ -223,10 +235,18 @@ export class Show {
       e.detail ? h('p', null, e.detail) : null,
       e.path ? h('p', { class: 'path' }, `File: ${e.path}`) : null,
       h('div', { class: 'row' },
-        offerPreview ? h('button', { class: 'btn', type: 'button', onclick: () => this.retryInPreview() }, 'Use 3D view') : null,
+        e.retry ? h('button', { class: 'btn', type: 'button', onclick: () => this.retry() }, 'Try again') : null,
+        offerPreview ? h('button', { class: e.retry ? 'btn alt' : 'btn', type: 'button', onclick: () => this.retryInPreview() }, 'Use 3D view') : null,
         h('button', { class: 'btn ghost', type: 'button', onclick: () => this.exit() }, 'Back to songs')),
     );
     $('#hud-hint').hidden = true;
+  }
+
+  /** Start the same song again in the same mode (asks for the camera again). */
+  async retry() {
+    const { song, opts } = this;
+    await this.exit(true, true);
+    this.begin(song, opts);
   }
 
   async retryInPreview() {
@@ -238,6 +258,7 @@ export class Show {
   // ---------------------------------------------------------------- AR flow
 
   onARState(state) {
+    if (this.motionPending && state !== 'starting' && state !== 'off') this.motionDenied();
     const hint = $('#hud-hint');
     delete hint.dataset.kind;
     clearTimeout(this.trackTimer);
@@ -247,7 +268,7 @@ export class Show {
     if (this.ar) $('#hud-size').textContent = this.ar.sizeLabel;
     if (state === 'starting') {
       hint.hidden = false;
-      hint.innerHTML = '<span class="spin"></span>Starting the camera…';
+      hint.innerHTML = camera ? '<span class="spin"></span>Starting the camera… tap Allow when asked' : '<span class="spin"></span>Starting the camera…';
     } else if (state === 'scanning') {
       hint.hidden = false;
       if (camera) hint.textContent = 'Point your phone down at the floor';
@@ -290,10 +311,34 @@ export class Show {
     if (this.panel === 'light') this.refreshPanel();
   }
 
+  /** Camera mode: motion access was refused. Explain, and offer to ask again (in a new tap). */
+  motionDenied() {
+    const cam = this.ar;
+    if (!cam || cam.kind !== 'camera' || this.motionModal?.el.isConnected || this.arFailed) return;
+    // once the camera runs (not over the camera prompt, nor if the camera fails)
+    if (cam.state === 'starting' || cam.state === 'off') { this.motionPending = true; return; }
+    this.motionPending = false;
+    const { ios } = browserKind();
+    const first = !this.motionTries;
+    const how = cam.motion.blocked && first
+      ? `${ios ? 'Safari' : 'The browser'} couldn't ask for it. Tap Try again, then Allow.`
+      : ios
+        ? 'Tap Try again, then Allow. If Safari doesn\'t ask: close this tab, open the page again, press PLAY and tap Allow. Still not asking? In Settings › Apps › Safari › Advanced › Website Data, delete this site, then open the page again.'
+        : 'Tap Try again and allow motion sensors. If the browser doesn\'t ask, allow Motion sensors in the site settings (the icon next to the address).';
+    this.motionModal = modal('Motion access is off', [
+      h('p', null, 'Motion access lets the view turn with your phone and follow your steps. Without it, the camera and the characters still work, but the view stays fixed.'),
+      h('p', null, how),
+    ], [
+      // the motion prompt must be requested inside this tap
+      { label: 'Try again', onClick: () => { this.motionModal = null; this.motionTries++; if (this.ar === cam) cam.motion.start(); } },
+      { label: 'Continue without', cls: 'small ghost', onClick: () => { this.motionModal = null; } },
+    ]);
+  }
+
   /** Camera mode: the phone's motion sensors answered. */
   onMotion(state) {
     if (state === 'denied') {
-      toast('Motion access was not allowed, so the view won\'t turn with your phone. On iPhone: close the tab, open the page again and press Allow (or Settings › Safari › Motion & Orientation Access).', 'err', 8000);
+      this.motionDenied();
     } else if (state === 'unavailable') {
       toast('No motion sensor found, so the view won\'t turn with your phone. The camera and characters still work.', '', 6000);
     }
@@ -388,6 +433,8 @@ export class Show {
 
   onEnded() {
     this.ended = true;
+    // the video ends a moment after the song
+    if (this.recorder?.recording) setTimeout(() => this.stopRecording(), 1200);
     this.updatePlayIcon();
     const card = clear($('#endcard'));
     card.hidden = false;
@@ -398,6 +445,104 @@ export class Show {
         h('button', { class: 'btn', type: 'button', onclick: () => this.restart() }, 'Play again'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => this.exit() }, 'Songs')),
     );
+  }
+
+  // ---------------------------------------------------------------- recording
+
+  /** The record button: start, or stop and offer the video. */
+  toggleRecord() {
+    if (this.recorder?.recording) { this.stopRecording(); return; }
+    if (!this.active || !this.battle || this.recorder?.state === 'stopping') return;
+    if (this.ar?.kind === 'ar') {
+      toast('Full AR can\'t be recorded here: the browser keeps the camera picture private. Use your phone\'s screen recording, or Camera mode.', 'err', 7000);
+      return;
+    }
+    const sup = recordingSupport();
+    if (!sup.ok) { toast(sup.reason, 'err'); return; }
+    if (!this.recorder || this.recorder.world !== this.world) this.recorder = new Recorder(this.world);
+    try {
+      this.recorder.start({
+        video: this.ar?.kind === 'camera' ? this.ar.video : null,
+        audio: { ctx: this.audio.ctx, node: this.audio.master },
+      });
+    } catch (err) {
+      console.error(err);
+      toast(`The recording couldn't start: ${err.message || err}`, 'err');
+      return;
+    }
+    this.recSong = this.song;
+    this.updateRecButton();
+    toast('Recording. Tap the red button to stop.', '', 2500);
+  }
+
+  async stopRecording() {
+    const rec = this.recorder;
+    if (!rec?.recording) return;
+    const song = this.recSong;
+    const done = rec.stop();
+    this.updateRecButton();
+    let result = null;
+    try { result = await done; } catch (err) { console.error(err); }
+    this.updateRecButton();
+    if (!result) { toast('Nothing was recorded.', 'err'); return; }
+    this.showRecording(result, song);
+  }
+
+  updateRecButton() {
+    const b = $('#hud-rec');
+    const r = this.recorder;
+    const on = !!r?.recording;
+    b.classList.toggle('recording', on);
+    b.disabled = r?.state === 'stopping' || (!on && !this.battle);
+    const label = on ? 'Stop recording' : 'Record';
+    b.setAttribute('aria-label', label);
+    b.title = label;
+    clearInterval(this.recTimer);
+    if (!on) return;
+    const tick = () => {
+      const sec = r.elapsed;
+      $('.rec-time', b).textContent = formatTime(sec * 1000);
+      if (sec >= MAX_SECONDS) this.stopRecording();
+    };
+    tick();
+    this.recTimer = setInterval(tick, 250);
+  }
+
+  /** The finished video: watch it, save it (to Photos, through the share sheet) or download it. */
+  showRecording({ blob, type, seconds }, song) {
+    if (this.active && this.audio?.playing) this.pause();
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
+    const base = (song?.name || 'battle').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'battle';
+    const name = `fnf-ar-${base}-${stamp}.${videoExtension(type)}`;
+    const file = new File([blob], name, { type });
+    const url = URL.createObjectURL(blob);
+    let canShare = false;
+    try { canShare = !!navigator.canShare?.({ files: [file] }); } catch (_) { /* no file sharing */ }
+    const { ios } = browserKind();
+    const video = h('video', { class: 'rec-preview', src: url, controls: true, playsinline: true });
+    video.playsInline = true;
+    const tip = canShare && ios ? ' Tap Save or share, then Save Video to put it in Photos.' : '';
+    const download = () => {
+      const a = h('a', { href: url, download: name, style: { display: 'none' } });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      return true; // keep the dialog open
+    };
+    const box = modal('Your video', [
+      video,
+      h('p', { class: 'note' }, `${formatTime(seconds * 1000)} · ${formatBytes(blob.size)}${tip ? `.${tip}` : ''}`),
+    ], [
+      ...(canShare ? [{
+        label: 'Save or share',
+        // the share sheet must be opened inside this tap
+        onClick: () => { navigator.share({ files: [file], title: song?.name || 'FNF AR' }).catch(() => {}); return true; },
+      }] : []),
+      { label: 'Download', cls: canShare ? 'small alt' : 'small', onClick: download },
+      { label: 'Done', cls: 'small ghost', onClick: () => { video.pause(); setTimeout(() => URL.revokeObjectURL(url), 1000); } },
+    ]);
+    box.el.classList.add('rec-modal');
+    this.recModal = box;
   }
 
   // ---------------------------------------------------------------- per frame HUD
@@ -591,8 +736,11 @@ export class Show {
 
   async exit(fromSessionEnd = false, keepWorld = false) {
     if (!this.active) return;
+    if (this.recorder?.recording) this.stopRecording(); // the video is offered on the song list
     this.active = false;
     clearTimeout(this.trackTimer);
+    this.motionModal?.close();
+    this.motionModal = null;
     this.abort?.abort();
     this.closePanel();
     this.gestures?.dispose();
@@ -630,12 +778,17 @@ export class Show {
 /** What to say when camera mode can't open the camera. */
 function cameraError(err) {
   const name = err && err.name;
-  const message = name === 'NotAllowedError' || name === 'SecurityError'
-    ? 'Camera access was not allowed. Allow the camera for this page (tap the icon next to the address, or in your browser\'s site settings) and press PLAY again.'
+  const { ios, inApp } = browserKind();
+  const refused = name === 'NotAllowedError' || name === 'SecurityError';
+  let message = refused
+    ? ios
+      ? 'Camera access was not allowed. Tap Try again, then Allow. If Safari doesn\'t ask: reload the page, or go to Settings › Apps › Safari › Camera and choose Ask or Allow.'
+      : 'Camera access was not allowed. Allow the camera for this page (tap the icon next to the address, or in your browser\'s site settings) and tap Try again.'
     : name === 'NotFoundError' || name === 'OverconstrainedError' ? 'No camera was found on this device.'
-      : name === 'NotReadableError' || name === 'AbortError' ? 'The camera is busy: another app or tab may be using it. Close it and press PLAY again.'
+      : name === 'NotReadableError' || name === 'AbortError' ? 'The camera is busy: another app or tab may be using it. Close it and tap Try again.'
         : (err && err.message) || String(err);
-  return { title: 'The camera could not start', message, detail: 'You can watch the battle in the 3D view instead.' };
+  if (inApp && refused) message += ` ${OPEN_IN_BROWSER}`;
+  return { title: 'The camera could not start', message, detail: 'You can watch the battle in the 3D view instead.', retry: true };
 }
 
 function kelvinCss(k) {

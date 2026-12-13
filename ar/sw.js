@@ -1,7 +1,7 @@
 // Offline support: caches the app itself (never your mod files, which are
 // read straight from your device). Bump VERSION when the app changes.
 
-const VERSION = 'fnf-ar-v5';
+const VERSION = 'fnf-ar-v6';
 const APP = [
   './',
   './css/app.css',
@@ -46,8 +46,10 @@ const APP = [
   './js/ui/common.js',
   './js/ui/home.js',
   './js/ui/icons.js',
+  './js/ui/recorder.js',
   './js/ui/sheets.js',
   './js/ui/show.js',
+  './js/util/browser.js',
   './js/util/dom.js',
   './js/util/json.js',
   './js/util/paths.js',

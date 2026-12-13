@@ -37,6 +37,7 @@ In AR you can:
 * drag the floor to move everyone;
 * use **Move characters** to place them somewhere else;
 * pause, seek and restart;
+* **record** a video with the red button (see *Recording* below);
 * hide characters or change their size in the Characters panel;
 * adjust light, shadows, occlusion, volume and audio sync in the Light panel.
 
@@ -78,8 +79,41 @@ home screen says why full AR isn't available on your phone.
   the camera still works but the view doesn't turn and walking isn't
   followed. The page must be opened over `https://`.
 
+#### If it says access isn't allowed (iPhone)
+
+Camera mode needs two permissions: **Motion & Orientation** (so the view
+turns and follows your steps) and the **camera**. After PLAY, Safari asks
+for motion first, then for the camera: tap **Allow** both times.
+
+* **Motion access is off**: tap **Try again** in the app, then Allow. If
+  Safari doesn't ask any more, close the tab, open the page again and press
+  PLAY. If it still doesn't ask, go to Settings › Apps › Safari › Advanced ›
+  Website Data, delete the site, and open the page again.
+* **The camera could not start**: tap **Try again**, then Allow. If Safari
+  doesn't ask, reload the page, or set Settings › Apps › Safari › Camera to
+  *Ask* or *Allow*.
+* Open the page in **Safari** (or Chrome), over `https://`. Links opened
+  inside apps such as TikTok, Instagram or Discord open in the app's own
+  browser, which often isn't allowed to use the camera. The app warns about
+  this; use the app's menu › *Open in browser*.
+
 The **3D view** shows only the characters over a plain backdrop, with no
 camera. You can orbit around them.
+
+### Recording
+
+The red **record** button at the top records a video of the battle: the
+camera picture with the characters on it (or the 3D view), with the song,
+without the buttons. Tap it again to stop; it also stops by itself when the
+song ends. You then get the video to watch and:
+
+* **Save or share** (iPhone and Android): opens the share sheet. On iPhone,
+  choose *Save Video* to put it in Photos, or share it straight to an app.
+* **Download**: saves the file (MP4 on iPhone, MP4 or WebM elsewhere).
+
+Full AR (WebXR) can't be recorded by a web page: the browser keeps the
+camera picture private there. Use your phone's own screen recording
+instead.
 
 ### Character sizes
 
@@ -164,9 +198,9 @@ The app is static files, but the camera and WebXR need HTTPS (or
 python3 tests/fixtures/make_fixture.py /tmp/fnf-fixture   # needs Pillow + ffmpeg
 export FNF_FIXTURE=/tmp/fnf-fixture
 
-node --test tests/unit/*.test.mjs           # mod formats, zip reader, charts, performers, sprite sheets, camera math, floor tracking
+node --test tests/unit/*.test.mjs           # mod formats, zip reader, charts, performers, sprite sheets, camera math, floor tracking, recording
 node tests/e2e/preview.e2e.mjs [shots/]     # Chromium + Playwright: songs, sheets, 3D view battle
-node tests/e2e/camera.e2e.mjs [shots/]      # camera mode on an emulated phone: fake camera (a room, and a walk through it), virtual gyroscope
+node tests/e2e/camera.e2e.mjs [shots/]      # camera mode on an emulated phone: fake camera (a room, and a walk through it), virtual gyroscope, permissions, recording
 
 # AR, with an emulated device (Meta's IWER + its synthetic environment):
 npm install --no-save iwer @iwer/sem

@@ -15,19 +15,21 @@ import { makeReticle } from './ar.js';
 import { OrientationTracker } from './motion.js';
 import { RoomLightEstimator, coverCrop, coverFov } from './camlight.js';
 import { FloorFollower } from './floortrack.js';
+import { browserKind, OPEN_IN_BROWSER } from '../util/browser.js';
 
 /** Can this browser show the camera behind the characters? (phone: a touch device, where it's the default) */
 export function checkCameraSupport() {
-  const phone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+  const { ios, inApp } = browserKind();
+  const phone = ios || /Android|Mobile/i.test(navigator.userAgent)
     || (navigator.maxTouchPoints > 1 && matchMedia('(pointer: coarse)').matches);
   if (!window.isSecureContext) {
-    return { ok: false, phone, reason: 'The camera needs the page to be opened over https:// (or localhost).' };
+    return { ok: false, phone, ios, inApp, reason: 'The camera needs the page to be opened over https:// (or localhost).' };
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    return { ok: false, phone, reason: 'This browser can\'t use the camera.' };
+    return { ok: false, phone, ios, inApp, reason: `This browser can't use the camera.${inApp ? ` ${OPEN_IN_BROWSER}` : ''}` };
   }
   const motion = typeof window.DeviceOrientationEvent !== 'undefined' || typeof window.RelativeOrientationSensor === 'function';
-  return { ok: true, phone, motion };
+  return { ok: true, phone, ios, inApp, motion };
 }
 
 // where you hold the phone: its height above the surface the characters stand on
@@ -101,8 +103,12 @@ export class CameraMode extends EventTarget {
    */
   async start() {
     this.setState('starting');
-    // both requests go out synchronously, inside the tap
+    // the motion prompt must be requested synchronously, inside the tap
     this.motion.start();
+    // Safari shows one permission prompt at a time: the camera (which needs
+    // no tap) is asked for once the motion prompt is answered
+    await this.motion.answered();
+    if (this.state !== 'starting') throw new DOMException('Cancelled', 'AbortError');
     let media;
     try {
       media = navigator.mediaDevices.getUserMedia({

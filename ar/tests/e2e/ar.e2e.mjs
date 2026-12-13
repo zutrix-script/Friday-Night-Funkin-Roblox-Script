@@ -116,6 +116,10 @@ try {
   await page.locator('#hud-place').dispatchEvent('click');
   await page.waitForFunction(() => window.fnfAR.show.ar.state === 'placed' && window.fnfAR.show.started, null, { timeout: 10000 });
   await page.waitForFunction(() => !!window.fnfAR.show.ar.anchor, null, { timeout: 10000 });
+  // full AR can't be recorded (the camera picture is private): the button says what to do
+  await page.locator('#hud-rec').dispatchEvent('click');
+  await page.waitForSelector('.toast.err:text("Full AR can\'t be recorded here")');
+  assert.equal(await page.evaluate(() => !!window.fnfAR.show.recorder?.recording), false);
   const placed = await page.evaluate(() => {
     const { world, show } = window.fnfAR;
     return {
