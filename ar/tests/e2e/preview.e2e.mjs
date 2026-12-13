@@ -110,7 +110,45 @@ try {
   await page.waitForSelector('#panel .castrow');
   assert.equal(await page.locator('#panel .castrow').count(), 3);
 
-  // 9. exit back to the songs; everything released
+  await page.locator('#hud-cast').click(); // close the panel
+
+  // 9. record until the song ends: the recording stops by itself and is offered
+  await page.locator('#hud-rec').click();
+  await page.waitForFunction(() => window.fnfAR.show.recorder?.recording);
+  const rec = await page.evaluate(() => {
+    const r = window.fnfAR.show.recorder;
+    const gl = window.fnfAR.world.canvas;
+    return { size: [r.canvas.width, r.canvas.height], gl: [gl.width, gl.height], audio: r.stream.getAudioTracks().length };
+  });
+  assert.deepEqual(rec.size, rec.gl.map((v) => 2 * Math.round(v / 2)));
+  assert.equal(rec.audio, 1, 'the song is recorded');
+  await page.waitForTimeout(800);
+  await page.evaluate(() => window.fnfAR.show.seekTo(window.fnfAR.show.battle.end - 1500));
+  await page.waitForSelector('.modal h2:text("Your video")', { timeout: 15000 });
+  assert.equal(await page.evaluate(() => window.fnfAR.show.recorder.recording), false);
+  assert.equal(await page.locator('#hud-rec').getAttribute('aria-label'), 'Record');
+  // the video plays, at the screen's size, over the 3D view's backdrop (not black)
+  const vid = await page.evaluate(() => new Promise((resolve, reject) => {
+    const v = document.querySelector('.rec-preview');
+    v.muted = true;
+    const grab = () => {
+      const c = document.createElement('canvas');
+      c.width = v.videoWidth; c.height = v.videoHeight;
+      const g = c.getContext('2d');
+      g.drawImage(v, 0, 0);
+      resolve({ size: [v.videoWidth, v.videoHeight], corner: [...g.getImageData(4, 4, 1, 1).data].slice(0, 3) });
+    };
+    v.addEventListener('error', () => reject(new Error(`the video doesn't play: ${v.error?.message}`)));
+    v.addEventListener('timeupdate', function onTime() { if (v.currentTime > 0.3) { v.removeEventListener('timeupdate', onTime); v.pause(); grab(); } });
+    v.play().catch(reject);
+  }));
+  assert.deepEqual(vid.size, rec.size);
+  assert.ok(vid.corner.every((c) => c > 35 && c < 110), `the backdrop's gray (${vid.corner})`);
+  if (shots) await page.screenshot({ path: path.join(shots, '6-recording.png') });
+  await page.locator('.modal button', { hasText: 'Done' }).click();
+  assert.equal(await page.locator('.modal').count(), 0);
+
+  // 10. exit back to the songs; everything released
   await page.locator('#hud-exit').click();
   await page.waitForSelector('#home:not([hidden]) .song');
   assert.equal(await page.evaluate(() => window.fnfAR.world.battle), null);

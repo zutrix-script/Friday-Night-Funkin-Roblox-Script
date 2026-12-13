@@ -253,7 +253,23 @@ try {
   // a browser without the sensor API (Safari, Firefox): the deviceorientation event
   const ctx2 = await browser.newContext(PHONE);
   await ctx2.grantPermissions(['camera', 'accelerometer', 'gyroscope']);
-  await ctx2.addInitScript(() => { delete window.RelativeOrientationSensor; });
+  await ctx2.addInitScript(() => {
+    delete window.RelativeOrientationSensor;
+    // like Safari: the motion prompt can only be asked in a tap and is answered a
+    // moment later; one prompt at a time, so the camera must be asked for after it
+    window.__perm = { calls: [], mode: 'answer', camera: [] };
+    DeviceOrientationEvent.requestPermission = () => {
+      const call = { at: performance.now(), tap: navigator.userActivation.isActive };
+      window.__perm.calls.push(call);
+      if (window.__perm.mode === 'refuse-once') {
+        window.__perm.mode = 'answer';
+        return Promise.reject(new DOMException('Requesting device orientation access requires a user gesture to prompt', 'NotAllowedError'));
+      }
+      return new Promise((r) => setTimeout(() => { call.answered = performance.now(); r('granted'); }, 600));
+    };
+    const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = (c) => { window.__perm.camera.push(performance.now()); return gum(c); };
+  });
   await stillPicture(ctx2);
   const page2 = await ctx2.newPage();
   watch(page2);
@@ -263,12 +279,31 @@ try {
   await page2.locator('.btn.play').click();
   await page2.waitForFunction(() => window.fnfAR.show.ar?.state === 'placing' && window.fnfAR.world.cast.slots.length === 3, null, { timeout: 30000 });
   const e1 = await state(page2);
+  const perm = await page2.evaluate(() => window.__perm);
+  assert.equal(perm.calls.length, 1);
+  assert.equal(perm.calls[0].tap, true, 'motion access is asked for inside the PLAY tap');
+  assert.equal(perm.camera.length, 1);
+  assert.ok(perm.camera[0] >= perm.calls[0].answered, 'the camera is asked for after the motion prompt is answered');
   assert.equal(e1.source, 'events');
   assert.equal(e1.motion, 'tracking');
   assert.ok(Math.abs(e1.root[2] + floorAhead) < 0.03 && Math.abs(e1.root[0]) < 0.02, `same floor point (${e1.root})`);
   // turning left with the event too
   await cdp2.send('DeviceOrientation.setDeviceOrientationOverride', { alpha: 30, beta: TILT, gamma: 0 });
   await page2.waitForFunction(() => window.fnfAR.world.cast.root.position.x < -0.5, null, { timeout: 5000 });
+  await page2.locator('#hud-exit').click();
+  await page2.waitForSelector('#home:not([hidden]) .song');
+  // Safari couldn't ask (e.g. not in a tap): Try again asks in a new tap
+  await cdp2.send('DeviceOrientation.setDeviceOrientationOverride', { alpha: 0, beta: TILT, gamma: 0 });
+  await page2.evaluate(() => { window.__perm.mode = 'refuse-once'; window.__perm.calls = []; });
+  await page2.locator('.btn.play').click();
+  await page2.waitForSelector('.modal h2:text("Motion access is off")', { timeout: 15000 });
+  assert.match(await page2.locator('.modal').textContent(), /couldn't ask for it\. Tap Try again, then Allow/);
+  assert.equal(await page2.evaluate(() => window.fnfAR.show.ar.state === 'scanning' || window.fnfAR.show.ar.state === 'placing'), true, 'the camera runs meanwhile');
+  await page2.locator('.modal button', { hasText: 'Try again' }).click();
+  await page2.waitForFunction(() => window.fnfAR.show.ar.motion.state === 'tracking', null, { timeout: 5000 });
+  const again = await page2.evaluate(() => window.__perm.calls);
+  assert.equal(again.length, 2);
+  assert.equal(again[1].tap, true, 'asked again inside the Try again tap');
   await page2.locator('#hud-exit').click();
   await page2.waitForSelector('#home:not([hidden]) .song');
   await ctx2.close();
@@ -282,7 +317,10 @@ try {
   await openSong(page3);
   await page3.locator('.btn.play').click();
   await page3.waitForFunction(() => window.fnfAR.show.ar?.motion.state === 'denied', null, { timeout: 10000 });
-  await page3.waitForSelector('.toast.err:text("Motion access was not allowed")');
+  await page3.waitForSelector('.modal h2:text("Motion access is off")', { timeout: 10000 });
+  assert.match(await page3.locator('.modal').textContent(), /Tap Try again and allow motion sensors|couldn't ask for it/);
+  if (shots) await page3.screenshot({ path: path.join(shots, 'camera-5-motion-off.png') });
+  await page3.locator('.modal button', { hasText: 'Continue without' }).click();
   // the camera still works, with a fixed view looking down at the floor
   await page3.waitForFunction(() => window.fnfAR.show.ar?.state === 'placing' && window.fnfAR.world.cast.slots.length === 3, null, { timeout: 30000 });
   const fixed = await state(page3);
@@ -294,7 +332,12 @@ try {
   await page3.locator('.btn.play').click(); // the song's sheet is still open
   await page3.waitForSelector('.hl-error:not([hidden])');
   assert.match(await page3.locator('#hud-loading').textContent(), /The camera could not start.*Camera access was not allowed/s);
-  if (shots) await page3.screenshot({ path: path.join(shots, 'camera-5-refused.png') });
+  if (shots) await page3.screenshot({ path: path.join(shots, 'camera-6-refused.png') });
+  // Try again asks again (and is refused again here); no motion dialog over the error
+  await page3.locator('#hud-loading button', { hasText: 'Try again' }).click();
+  await page3.waitForFunction(() => window.fnfAR.show.active && !document.querySelector('.hl-error').hidden && window.fnfAR.show.arFailed, null, { timeout: 15000 });
+  await page3.waitForTimeout(500);
+  assert.equal(await page3.locator('.modal').count(), 0);
   await page3.locator('#hud-loading button', { hasText: 'Use 3D view' }).click();
   await page3.waitForFunction(() => window.fnfAR.show.preview?.active && window.fnfAR.show.started, null, { timeout: 30000 });
   const pv = await page3.evaluate(() => ({ body: [...document.body.classList], video: !!document.getElementById('cam-video'), fov: window.fnfAR.world.camera.fov }));
@@ -382,7 +425,83 @@ async function walkingRun() {
     assert.ok(range(zs) < 0.2, `no walking forward or back (${info})`);
     assert.ok(samples.every((s) => Math.abs(s.yawFix) < DEG), `no heading drift (${info})`);
     assert.ok(samples.every((s) => s.root.every((v, i) => v === samples[0].root[i])), 'the characters stay on their spot');
-    if (shots) await page.screenshot({ path: path.join(shots, 'camera-6-walking.png') });
+    if (shots) await page.screenshot({ path: path.join(shots, 'camera-7-walking.png') });
+
+    // record: the camera picture with the characters over it, and the song
+    await page.locator('#hud-rec').click();
+    await page.waitForFunction(() => window.fnfAR.show.recorder?.recording);
+    const rec = await page.evaluate(() => {
+      const r = window.fnfAR.show.recorder;
+      const gl = window.fnfAR.world.canvas;
+      return { size: [r.canvas.width, r.canvas.height], gl: [gl.width, gl.height], audio: r.stream.getAudioTracks().length, label: document.getElementById('hud-rec').getAttribute('aria-label') };
+    });
+    assert.deepEqual(rec.size, rec.gl);
+    assert.equal(rec.audio, 1, 'the song is recorded');
+    assert.equal(rec.label, 'Stop recording');
+    await page.waitForTimeout(2300);
+    assert.match(await page.locator('#hud-rec .rec-time').textContent(), /^0:0[23]$/);
+    if (shots) await page.screenshot({ path: path.join(shots, 'camera-8-recording.png') });
+    // a recorded frame is the camera frame shown with it, plus the characters
+    const frame = await page.evaluate(() => new Promise((resolve) => {
+      const { world, show } = window.fnfAR;
+      const r = show.recorder;
+      const draw = world.afterRender;
+      world.afterRender = () => {
+        draw();
+        world.afterRender = draw;
+        const W = r.canvas.width;
+        const H = r.canvas.height;
+        const c = document.createElement('canvas');
+        c.width = W; c.height = H;
+        const g = c.getContext('2d');
+        const v = show.ar.video;
+        const s = Math.max(W / v.videoWidth, H / v.videoHeight);
+        g.drawImage(v, (v.videoWidth - W / s) / 2, (v.videoHeight - H / s) / 2, W / s, H / s, 0, 0, W, H);
+        const a = r.g.getImageData(0, 0, W, H).data;
+        const b = g.getImageData(0, 0, W, H).data;
+        let changed = 0;
+        let same = 0;
+        for (let i = 0; i < a.length; i += 4) {
+          const d = Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+          if (d > 60) changed++; else if (d < 12) same++;
+        }
+        resolve({ changed: changed / (W * H), same: same / (W * H) });
+      };
+    }));
+    assert.ok(frame.changed > 0.01, `the characters are in the video (${JSON.stringify(frame)})`);
+    assert.ok(frame.same > 0.5, `the camera picture is in the video (${JSON.stringify(frame)})`);
+    await page.locator('#hud-rec').click();
+    await page.waitForSelector('.modal h2:text("Your video")', { timeout: 10000 });
+    assert.equal(await page.evaluate(() => window.fnfAR.world.battle.audio.playing), false, 'the song pauses while you watch it');
+    const vid = await page.evaluate(() => new Promise((resolve, reject) => {
+      const v = document.querySelector('.rec-preview');
+      v.muted = true;
+      v.addEventListener('error', () => reject(new Error(`the video doesn't play: ${v.error?.message}`)));
+      v.addEventListener('timeupdate', function onTime() {
+        if (v.currentTime < 0.5) return;
+        v.removeEventListener('timeupdate', onTime);
+        v.pause();
+        const c = document.createElement('canvas');
+        c.width = v.videoWidth; c.height = v.videoHeight;
+        const g = c.getContext('2d');
+        g.drawImage(v, 0, 0);
+        const top = g.getImageData(0, 0, c.width, Math.round(c.height * 0.06)).data;
+        let sum = 0;
+        for (let i = 0; i < top.length; i += 4) sum += top[i];
+        resolve({ size: [v.videoWidth, v.videoHeight], top: sum / (top.length / 4) });
+      });
+      v.play().catch(reject);
+    }));
+    assert.deepEqual(vid.size, rec.size);
+    assert.ok(vid.top > 120, `the room's bright wall at the top of the video (${vid.top})`);
+    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('.modal button', { hasText: 'Download' }).click()]);
+    assert.match(download.suggestedFilename(), /^fnf-ar-rap-test-[\d-]+\.(webm|mp4)$/);
+    const file = path.join(tmp, download.suggestedFilename());
+    await download.saveAs(file);
+    assert.ok(fs.statSync(file).size > 20000, `video file ${fs.statSync(file).size} bytes`);
+    if (shots) await page.screenshot({ path: path.join(shots, 'camera-9-video.png') });
+    await page.locator('.modal button', { hasText: 'Done' }).click();
+    assert.equal(await page.locator('.modal').count(), 0);
 
     await page.locator('#hud-light').click();
     await page.waitForSelector('#panel:not([hidden]) h4:text("Camera")');

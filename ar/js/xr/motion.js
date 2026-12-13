@@ -138,6 +138,8 @@ export class OrientationTracker extends EventTarget {
     this.history = []; // recent readings {t, q}, to look up the rotation at a camera frame's time
     this.runId = 0;
     this.permission = Promise.resolve('granted');
+    this.asked = false;   // a motion permission prompt was requested
+    this.blocked = false; // the browser refused to ask (not in a tap, or another prompt was open)
   }
 
   get tracking() { return this.state === 'tracking'; }
@@ -155,6 +157,8 @@ export class OrientationTracker extends EventTarget {
       permission.catch(() => {}); // answered when the events are needed
     }
     this.permission = permission || Promise.resolve('granted');
+    this.asked = !!permission;
+    this.blocked = false;
     this.ready = new Promise((resolve) => { this.resolveReady = resolve; });
     // the gyroscope sensor first (smoother, faster); the events otherwise
     if (!this.startSensor()) this.useEvents();
@@ -167,7 +171,23 @@ export class OrientationTracker extends EventTarget {
       if (run !== this.runId || this.state === 'off') return;
       if (r === 'granted') this.listenEvents();
       else this.finish('denied');
-    }, () => { if (run === this.runId && this.state === 'starting') this.finish('denied'); });
+    }, () => {
+      // rejected rather than answered: the prompt couldn't be shown
+      if (run === this.runId && this.state === 'starting') { this.blocked = true; this.finish('denied'); }
+    });
+  }
+
+  /**
+   * Resolves once the motion prompt (if there is one) is answered, or after
+   * ms. Safari shows one permission prompt at a time, so the camera is asked
+   * for after this.
+   */
+  answered(ms = 15000) {
+    if (!this.asked) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      this.permission.then(() => {}, () => {}).then(() => { clearTimeout(timer); resolve(); });
+    });
   }
 
   startSensor() {

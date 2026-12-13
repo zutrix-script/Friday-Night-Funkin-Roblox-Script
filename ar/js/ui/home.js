@@ -9,6 +9,7 @@ import { sizeKey } from '../game/sizes.js';
 import { DEFAULT_CHARACTER } from '../game/battle.js';
 import { SheetBrowser } from './sheets.js';
 import { charRef, sheetRef } from '../mods/sheets.js';
+import { OPEN_IN_BROWSER } from '../util/browser.js';
 
 const ROLE_LABEL = { opponent: 'Opponent', player: 'Player', gf: 'Girlfriend' };
 
@@ -325,17 +326,21 @@ export class HomeScreen {
       type: 'button', 'aria-pressed': String(mode === m), disabled: ok ? undefined : true, title: ok ? sub : why, onclick: () => pick(m),
     }, label, h('span', { class: 'm-sub' }, sub));
     const modes = h('div', { class: 'modes has-sub', role: 'group', 'aria-label': 'View mode' },
-      modeBtn('ar', 'Full AR', 'tracks your room', ar.ok, ar.reason),
+      modeBtn('ar', 'Full AR', cam.ios ? 'Android only' : 'tracks your room', ar.ok, ar.reason),
       modeBtn('camera', 'Camera', 'follows the floor', cam.ok, cam.reason),
       modeBtn('preview', '3D view', 'no camera', true, ''));
     const about = {
       ar: 'The characters stand on your real floor and stay put while you walk around them.',
-      camera: 'Your camera with the characters on your floor: walk around them. The app follows your steps by watching the floor, so it works best on a floor with some pattern, in good light.',
+      camera: cam.ios
+        ? 'This is the AR for iPhone: your camera with the characters on your floor, and you can walk around them. Press PLAY, tap Allow for motion and for the camera, then point at the floor. It follows your steps by watching the floor, so it works best on a floor with some pattern, in good light.'
+        : 'Your camera with the characters on your floor: walk around them. The app follows your steps by watching the floor, so it works best on a floor with some pattern, in good light.',
       preview: 'Just the characters, no camera: drag to look around.',
     }[mode];
     box.append(h('div', null, h('div', { class: 'd-label' }, 'Watch in'), modes,
       h('div', { class: 'note', style: { marginTop: '6px' } }, about),
-      !ar.ok && ar.checked && mode !== 'preview' ? h('div', { class: 'note warn', style: { marginTop: '4px' } }, `No full AR here: ${ar.reason}`) : null,
+      // (on iPhone, camera mode is the AR: no warning about full AR)
+      !ar.ok && ar.checked && mode !== 'preview' && !cam.ios ? h('div', { class: 'note warn', style: { marginTop: '4px' } }, `No full AR here: ${ar.reason}`) : null,
+      cam.inApp && mode !== 'preview' ? h('div', { class: 'note warn', style: { marginTop: '4px' } }, OPEN_IN_BROWSER) : null,
       !cam.ok && mode === 'preview' && cam.phone ? h('div', { class: 'note warn', style: { marginTop: '4px' } }, `No camera mode: ${cam.reason}`) : null));
 
     const previewBtn = h('button', { class: 'btn alt', type: 'button', onclick: async () => {

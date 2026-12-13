@@ -253,6 +253,18 @@ body.in-camera #cam-video { display: block; }
 .hud-title span { font-family: var(--pixel); font-size: 17px; color: #ddd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hud-btn { background: rgba(0,0,0,0.5); border-color: rgba(255,255,255,0.25); color: #fff; }
 .hud-btn.big { width: 54px; height: 54px; background: var(--pink); border: 3px solid #000; }
+/* record: a red dot; while recording a red pill with a stop square and the time */
+#hud-rec { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+#hud-rec .rec-dot { width: 18px; height: 18px; border-radius: 50%; background: #ff2d55; border: 2px solid #fff; box-sizing: border-box; }
+#hud-rec .rec-time { display: none; font-family: var(--pixel); font-size: 18px; line-height: 1; }
+#hud-rec.recording { width: auto; padding: 0 12px 0 10px; border-radius: 22px; background: #ff2d55; border-color: #000; animation: recpulse 1.2s ease-in-out infinite; }
+#hud-rec.recording .rec-dot { width: 14px; height: 14px; border-radius: 3px; background: #fff; border: 0; }
+#hud-rec.recording .rec-time { display: inline; }
+#hud-rec:disabled { opacity: .45; }
+@keyframes recpulse { 50% { box-shadow: 0 0 0 5px rgba(255,45,85,0.35); } }
+@media (prefers-reduced-motion: reduce) { #hud-rec.recording { animation: none; } }
+.rec-canvas { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; z-index: -1; }
+.rec-preview { display: block; width: 100%; max-height: 52vh; border-radius: 10px; background: #000; margin: 4px 0 8px; }
 
 .hint { position: absolute; left: 50%; top: calc(76px + var(--safe-t)); transform: translateX(-50%); max-width: min(92vw, 520px); padding: 10px 16px; border-radius: 14px; background: rgba(0,0,0,0.6); font-family: var(--pixel); font-size: 22px; text-align: center; pointer-events: none; }
 .hint .spin { display: inline-block; width: 16px; height: 16px; border: 3px solid var(--cyan); border-right-color: transparent; border-radius: 50%; vertical-align: -2px; margin-right: 8px; animation: spin .8s linear infinite; }

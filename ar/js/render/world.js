@@ -51,6 +51,7 @@ export class World {
     this.lastTime = 0;
     this.onFrame = null; // (dt, frame, camera) => void  (AR / preview controller)
     this.onTick = null;  // (songTime, dt) => void        (HUD)
+    this.afterRender = null; // () => void, right after each frame is drawn (the recorder copies it)
     this.passthrough = false; // drawn over a live camera picture (AR or camera mode)
     this.viewSize = new THREE.Vector2(1, 1);
     this.resize = this.resize.bind(this);
@@ -152,6 +153,7 @@ export class World {
     const t = this.songTime();
     if (this.battle) this.cast.update(t, cam);
     r.render(this.scene, this.camera);
+    if (this.afterRender) this.afterRender();
     if (this.onTick) this.onTick(t, dt);
   }
 
